@@ -338,7 +338,22 @@ static void process_packet(uint8_t *frame, size_t frame_len, int8_t in_iface) {
         }
 
         if (cr == CT_RES_DROP_OUT_OF_CONTEXT) {
-            /* FR-15, FR-16, FR-22: пакет вне контекста — сброс */
+            /* FR-15, FR-16, FR-22: пакет вне контекста — сброс и запись в журнал при флаге log */
+            rule_decision_t drop_dec;
+            memset(&drop_dec, 0, sizeof(drop_dec));
+            drop_dec.verdict = RULE_MATCH_DROP;
+            if (ct_act.conn_id != 0) {
+                drop_dec.rule_id = ct_act.rule_id;
+                drop_dec.log = ct_act.rule_log;
+            } else {
+                rule_decision_t mdec;
+                rules_match(&pkt, &mdec);
+                drop_dec.rule_id = mdec.rule_id;
+                drop_dec.log = mdec.log;
+            }
+            if (drop_dec.log) {
+                pktlog_log_packet(&pkt, &drop_dec, ct_act.conn_id);
+            }
             control_inc_stat_drop();
             return;
         }
@@ -383,20 +398,56 @@ static void process_packet(uint8_t *frame, size_t frame_len, int8_t in_iface) {
 /* Основной цикл событий                                         */
 /* ------------------------------------------------------------- */
 
+/**
+ * Инициализировать клиент журнала пакетов с учётом приоритета путей:
+ * 1) явный --logd-packets;
+ * 2) переменная окружения FW_RUN_DIR;
+ * 3) каталог сокета --logd (или --sock);
+ * 4) путь по умолчанию (/run/fw/logd-packets.sock).
+ */
+static int init_pktlog(const char *logd_packets_path, const char *logd_path, const char *sock_path) {
+    if (logd_packets_path && *logd_packets_path) {
+        return pktlog_init_path(logd_packets_path);
+    }
+
+    const char *run_dir = getenv("FW_RUN_DIR");
+    if (run_dir && *run_dir) {
+        return pktlog_init();
+    }
+
+    const char *ref = (logd_path && *logd_path) ? logd_path : sock_path;
+    if (ref) {
+        const char *slash = strrchr(ref, '/');
+        if (slash) {
+            size_t dir_len = (size_t)(slash - ref);
+            char derived[256];
+            if (dir_len + sizeof("/logd-packets.sock") <= sizeof(derived)) {
+                if (dir_len > 0) memcpy(derived, ref, dir_len);
+                memcpy(derived + dir_len, "/logd-packets.sock", sizeof("/logd-packets.sock"));
+                return pktlog_init_path(derived);
+            }
+        }
+    }
+
+    return pktlog_init();
+}
+
 int main(int argc, char **argv) {
-    const char *config_path = NULL;
-    const char *policy_path = NULL;
-    const char *sock_path   = NULL;
-    const char *logd_path   = NULL;
+    const char *config_path       = NULL;
+    const char *policy_path       = NULL;
+    const char *sock_path         = NULL;
+    const char *logd_path         = NULL;
+    const char *logd_packets_path = NULL;
 
     /* Простой разбор аргументов командной строки */
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "--config") == 0 && i + 1 < argc)      config_path = argv[++i];
-        else if (strcmp(argv[i], "--policy") == 0 && i + 1 < argc) policy_path = argv[++i];
-        else if (strcmp(argv[i], "--sock") == 0 && i + 1 < argc)   sock_path   = argv[++i];
-        else if (strcmp(argv[i], "--logd") == 0 && i + 1 < argc)   logd_path   = argv[++i];
+        if (strcmp(argv[i], "--config") == 0 && i + 1 < argc)            config_path = argv[++i];
+        else if (strcmp(argv[i], "--policy") == 0 && i + 1 < argc)       policy_path = argv[++i];
+        else if (strcmp(argv[i], "--sock") == 0 && i + 1 < argc)         sock_path   = argv[++i];
+        else if (strcmp(argv[i], "--logd") == 0 && i + 1 < argc)         logd_path   = argv[++i];
+        else if (strcmp(argv[i], "--logd-packets") == 0 && i + 1 < argc) logd_packets_path = argv[++i];
         else if (strcmp(argv[i], "--help") == 0) {
-            printf("Usage: fw-filter [--config path] [--policy path] [--sock path] [--logd path]\n");
+            printf("Usage: fw-filter [--config path] [--policy path] [--sock path] [--logd path] [--logd-packets path]\n");
             return 0;
         }
     }
@@ -413,7 +464,7 @@ int main(int argc, char **argv) {
         rules_cleanup();
         return 1;
     }
-    if (pktlog_init() != 0) {
+    if (init_pktlog(logd_packets_path, logd_path, sock_path) != 0) {
         fprintf(stderr, "fw-filter: pktlog_init failed\n");
         ct_cleanup();
         rules_cleanup();

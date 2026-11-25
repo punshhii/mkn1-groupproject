@@ -272,7 +272,7 @@ class ServeRobustnessTest(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
-    def test_socket_permissions_0600(self):
+    def test_socket_permissions_0660(self):
         def handler(msg):
             return ("ok", {}, None, None)
         with tempfile.TemporaryDirectory() as d:
@@ -281,7 +281,7 @@ class ServeRobustnessTest(unittest.TestCase):
             threading.Thread(target=srv.serve_forever, daemon=True).start()
             try:
                 mode = os.stat(path).st_mode & 0o777
-                self.assertEqual(mode, 0o600)  # PROTOCOL.md
+                self.assertEqual(mode, 0o660)  # ТЗ (группа fw-mgmt)
             finally:
                 srv.shutdown()
                 srv.server_close()

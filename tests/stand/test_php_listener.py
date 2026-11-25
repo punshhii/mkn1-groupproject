@@ -78,7 +78,7 @@ class PhpListenerTest(unittest.TestCase):
         self.assertTrue(r.stdout.startswith("OK"), r.stdout)
 
     def test_socket_mode_and_state_file(self):
-        self.assertEqual(os.stat(self.sock).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(self.sock).st_mode & 0o777, 0o660)
         self.assertEqual(os.stat(os.path.join(self.dir, "web.state.json")).st_mode & 0o777, 0o600)
 
     def test_enter_exit_idempotent(self):

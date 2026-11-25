@@ -465,7 +465,7 @@ class ServerTest(unittest.TestCase):
                     srv = authd.start_server(sock)
                     threading.Thread(target=srv.serve_forever, daemon=True).start()
                     try:
-                        self.assertEqual(stat.S_IMODE(os.stat(sock).st_mode), 0o600)
+                        self.assertEqual(stat.S_IMODE(os.stat(sock).st_mode), 0o660)
                         r = protocol.request(sock, "cli", "authd", "auth.login",
                                              {"id": "admin", "password": "Admin_12345"})
                         self.assertEqual(r["status"], "ok")

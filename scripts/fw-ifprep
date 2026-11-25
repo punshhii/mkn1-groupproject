@@ -1,0 +1,49 @@
+#!/usr/bin/python3 -I
+"""
+Подготовка фильтрующих интерфейсов МЭ (is_mgmt=false) перед запуском fw-filter:
+перевод в promiscuous mode и отключение offload, управляющий порт не затрагивается.
+"""
+import json
+import shutil
+import subprocess
+import sys
+
+
+def main() -> int:
+    cfg_path = sys.argv[1] if len(sys.argv) > 1 else "/etc/fw/config.json"
+    try:
+        with open(cfg_path, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        return 0
+
+    ip_bin = shutil.which("ip") or "/usr/sbin/ip"
+    ethtool_bin = shutil.which("ethtool")
+
+    for iface in cfg.get("ifaces", []):
+        if not isinstance(iface, dict):
+            continue
+        name = iface.get("name")
+        if not name or not iface.get("enabled", True) or iface.get("is_mgmt", False):
+            continue
+
+        # Проверяем, существует ли интерфейс в системе
+        exists = subprocess.run([ip_bin, "link", "show", "dev", name],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        if not exists:
+            continue
+
+        subprocess.run([ip_bin, "addr", "flush", "dev", name], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([ip_bin, "link", "set", "dev", name, "up", "promisc", "on"], check=False)
+
+        if ethtool_bin:
+            for feat in ("rx", "tx", "gro", "gso", "tso", "lro"):
+                subprocess.run([ethtool_bin, "-K", name, feat, "off"], check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

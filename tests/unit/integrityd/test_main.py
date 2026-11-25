@@ -184,6 +184,19 @@ class RestoreCommandTest(Fixture):
         self.assertEqual(self.restored, [self.a])
         self.assertIn(("leave",), self.em.calls)
 
+    def test_config_get_and_set(self):
+        status, payload, code, _ = self.handle("config.set", payload={"integrity_period_sec": 120})
+        self.assertEqual((status, code), ("ok", None))
+        self.assertEqual(payload["integrity_period_sec"], 120)
+        self.assertEqual(self.handle("config.get")[1]["integrity_period_sec"], 120)
+        # Вне диапазона 10..3600 -> M06
+        status, _, code, _ = self.handle("config.set", payload={"integrity_period_sec": 5})
+        self.assertEqual((status, code), ("error", "M06"))
+        # В аварийном режиме изменение запрещено (M10)
+        self.em.active = True
+        status, _, code, _ = self.handle("config.set", payload={"integrity_period_sec": 90})
+        self.assertEqual((status, code), ("error", "M10"))
+
     def test_restore_all(self):
         """all: восстанавливаются только нарушенные файлы."""
         self.tamper(self.a)

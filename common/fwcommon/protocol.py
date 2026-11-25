@@ -2,7 +2,7 @@
 Система:     ПО межсетевого экрана (ПО МЭ)
 Подсистема:  общее (common/fwcommon)
 Модуль:      protocol
-Назначение:  обмен JSON-сообщениями по Unix-сокетам (AF_UNIX/SOCK_STREAM, права 0600):
+Назначение:  обмен JSON-сообщениями по Unix-сокетам (AF_UNIX/SOCK_STREAM, права 0660):
              конверт сообщения и его валидация по common/PROTOCOL.md; клиент с
              тайм-аутом 5 с и до 2 повторов с тем же msg_id (ошибки ответа ->
              ProtocolError с кодами M01..M16, отсутствие ответа -> M16, FR-28);
@@ -269,7 +269,7 @@ def serve(path, name, handler, cache_size=1024):
     отбрасывается. Необработанное исключение handler не
     завершает процесс — ответ error с error_code="M14" и текстом исключения.
     Возвращает srv (socketserver): srv.serve_forever() / srv.shutdown() /
-    srv.server_close(). Сокет создаётся с правами 0600 (PROTOCOL.md).
+    srv.server_close(). Сокет создаётся с правами 0660 (PROTOCOL.md, группа fw-mgmt).
     """
     cache = {}
     order = []
@@ -360,5 +360,5 @@ def serve(path, name, handler, cache_size=1024):
         os.makedirs(parent, exist_ok=True)
     srv = socketserver.ThreadingUnixStreamServer(path, H)
     srv.daemon_threads = True
-    os.chmod(path, 0o600)
+    os.chmod(path, 0o660)
     return srv

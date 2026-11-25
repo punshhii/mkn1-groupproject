@@ -1,12 +1,19 @@
 [Unit]
 Description=ПО МЭ: ПС-6 Целостность
-After=network.target
+After=network.target fw-logd.service
+Before=fw-filter.service
+Wants=fw-logd.service
 
 [Service]
-User=fw-integrity
+User=fw-integrityd
+Group=fw-mgmt
 RuntimeDirectory=fw
+RuntimeDirectoryMode=2770
 RuntimeDirectoryPreserve=yes
-ExecStart=/usr/bin/python3 -m fw_integrityd
+Environment=PYTHONPATH=/usr/lib/fw/common:/usr/lib/fw/integrityd
+Environment=FW_CONFIG=/etc/fw/config.json
+Environment=FW_RUN_DIR=/run/fw
+ExecStart=/usr/bin/python3 -m fw_integrityd --config /etc/fw/config.json
 Restart=on-failure
 NoNewPrivileges=no
 

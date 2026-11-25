@@ -106,9 +106,13 @@ def apply_config(cfg: Dict[str, Any]) -> None:
                        algo, accounts.DEFAULT_HASH_ALGO)
 
 
+_RUN_DIR = DEFAULT_RUN_DIR
+
+
 def set_run_dir(run_dir: str) -> None:
     """Каталог сокетов подсистем (по умолчанию /run/fw)."""
-    global SOCKET_PATH, LOGD_SOCKET, INTEGRITYD_SOCKET
+    global _RUN_DIR, SOCKET_PATH, LOGD_SOCKET, INTEGRITYD_SOCKET
+    _RUN_DIR = run_dir
     SOCKET_PATH = os.path.join(run_dir, "authd.sock")
     LOGD_SOCKET = os.path.join(run_dir, "logd.sock")
     INTEGRITYD_SOCKET = os.path.join(run_dir, "integrityd.sock")
@@ -186,6 +190,25 @@ def notify_integrity() -> None:
     threading.Thread(target=_run, name="notify-integrityd", daemon=True).start()
 
 
+def notify_session_terminate(source: Optional[str], session_id: str, reason: str) -> None:
+    """Отправить уведомление session.terminate клиенту (cli / web) по FR-35."""
+    if source not in ("cli", "web") or not session_id:
+        return
+    sock = os.path.join(_RUN_DIR, f"{source}.sock")
+
+    def _send() -> None:
+        try:
+            protocol.request(
+                sock, "authd", source, "session.terminate",
+                payload={"session_id": session_id, "reason": reason},
+                timeout=0.5, retries=0,
+            )
+        except Exception:
+            pass  # сокет клиента может быть не открыт (например, CLI завершился)
+
+    threading.Thread(target=_send, name="notify-terminate", daemon=True).start()
+
+
 def housekeeping_tick() -> None:
     """
     Периодическая работа (каждые 5 с):
@@ -194,6 +217,7 @@ def housekeeping_tick() -> None:
     """
     for s in sessions.cleanup_expired_sessions():
         emit_event("E07", {"actor": s.get("username"), "reason": "бездействие"})
+        notify_session_terminate(s.get("source"), s.get("session_id", ""), "бездействие более 15 минут")
     _flush_event_queue()
 
 
@@ -417,8 +441,11 @@ def handle_user_delete(payload: Dict[str, Any], msg: Dict[str, Any]) -> Result:
         return _err(code) if code == "M05" else _bad("id", _ALLOWED_ID_EXISTING)
 
     # Сеансы удалённого пользователя завершаются (FR-35, E07)
-    for _ in sessions.close_sessions_for_user(uid, reason="user_deleted"):
+    src_by_sid = {s["session_id"]: s.get("source")
+                  for s in sessions.list_active_sessions() if s.get("username") == uid}
+    for sid in sessions.close_sessions_for_user(uid, reason="user_deleted"):
         emit_event("E07", {"actor": uid, "reason": "учётная запись удалена"})
+        notify_session_terminate(src_by_sid.get(sid), sid, "учётная запись удалена")
 
     emit_event("E32", {"actor": sess.get("username"), "target": uid, "op": "delete"})
     notify_integrity()
@@ -460,6 +487,11 @@ def handle_session_kill(payload: Dict[str, Any], msg: Dict[str, Any]) -> Result:
     if not ok:
         return _err("M13")
     emit_event(ev_c or "E05", {"actor": sess.get("username"), "target": victim.get("username")})
+    notify_session_terminate(
+        victim.get("source"),
+        target_id,
+        f"сеанс сброшен администратором {sess.get('username')}",
+    )
     return _ok({"killed": target_id})
 
 

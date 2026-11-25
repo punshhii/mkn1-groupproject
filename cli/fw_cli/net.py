@@ -15,11 +15,16 @@
 """
 import ipaddress
 import json
+import os
+import platform
 import subprocess
+import time
 
 from fwcommon import protocol
 
 IP = "/usr/sbin/ip"
+TIMEDATECTL = "/usr/bin/timedatectl"
+SYSTEMCTL = "/usr/bin/systemctl"
 SUDO = ("sudo", "-n")      # без запроса пароля: разрешения — в sudoers, фиксированный список
 TIMEOUT_SEC = 5
 
@@ -39,8 +44,8 @@ def in_subnet(addr, cidr):
 class SystemNet:
     """Интерфейсы и маршруты ОС через ip(8)."""
 
-    def _run(self, args, sudo=False):
-        cmd = (list(SUDO) if sudo else []) + [IP] + list(args)
+    def _run_cmd(self, exe, args, sudo=False):
+        cmd = (list(SUDO) if sudo else []) + [exe] + list(args)
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_SEC)
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -48,6 +53,9 @@ class SystemNet:
         if r.returncode != 0:
             raise NetError((r.stderr or r.stdout).strip() or "код %d" % r.returncode)
         return r.stdout
+
+    def _run(self, args, sudo=False):
+        return self._run_cmd(IP, args, sudo=sudo)
 
     def links(self):
         """[{name, state, addr, mac, rx_bytes, tx_bytes}] — addr: a.b.c.d/nn или None."""
@@ -81,6 +89,45 @@ class SystemNet:
     def del_route(self, net):
         self._run(["route", "del", net], sudo=True)
 
+    def get_time(self):
+        return time.strftime("%Y-%m-%d %H:%M:%S")
+
+    def set_time(self, dt_str):
+        self._run_cmd(TIMEDATECTL, ["set-time", dt_str], sudo=True)
+
+    def restart_subsystem(self, name):
+        self._run_cmd(SYSTEMCTL, ["restart", "fw-%s.service" % name], sudo=True)
+
+    def reboot(self):
+        self._run_cmd(SYSTEMCTL, ["reboot"], sudo=True)
+
+    def shutdown(self):
+        self._run_cmd(SYSTEMCTL, ["poweroff"], sudo=True)
+
+    def sys_metrics(self):
+        info = {"hostname": platform.node() or "fw", "cpu": os.cpu_count() or 1,
+                "memory_mb": None, "memory_used_mb": None, "uptime_sec": None}
+        try:
+            with open("/proc/uptime", encoding="utf-8") as fh:
+                info["uptime_sec"] = int(float(fh.read().split()[0]))
+        except OSError:
+            pass
+        try:
+            mem = {}
+            with open("/proc/meminfo", encoding="utf-8") as fh:
+                for line in fh:
+                    k, _, rest = line.partition(":")
+                    if k in ("MemTotal", "MemAvailable") and rest:
+                        mem[k] = int(rest.strip().split()[0])
+            if "MemTotal" in mem:
+                total = mem["MemTotal"] // 1024
+                avail = mem.get("MemAvailable", mem["MemTotal"]) // 1024
+                info["memory_mb"] = total
+                info["memory_used_mb"] = max(0, total - avail)
+        except (OSError, ValueError):
+            pass
+        return info
+
 
 class SocketNet:
     """Заглушка ОС стенда: те же методы через запросы к os.sock."""
@@ -111,3 +158,21 @@ class SocketNet:
 
     def del_route(self, net):
         self._call("route.del", {"dst": net})
+
+    def get_time(self):
+        return self._call("time.show").get("datetime", time.strftime("%Y-%m-%d %H:%M:%S"))
+
+    def set_time(self, dt_str):
+        self._call("time.set", {"datetime": dt_str})
+
+    def restart_subsystem(self, name):
+        self._call("subsystem.restart", {"name": name})
+
+    def reboot(self):
+        self._call("sys.reboot")
+
+    def shutdown(self):
+        self._call("sys.shutdown")
+
+    def sys_metrics(self):
+        return self._call("sys.info")

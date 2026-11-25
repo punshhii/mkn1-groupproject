@@ -27,7 +27,8 @@ SOCK_PATH = os.path.join(os.environ.get("FW_RUN_DIR", "/run/fw"), "integrityd.so
 CONFIG_PATH = "/etc/fw/config.json"  # допущение: имя файла в спецификации не задано, только /etc/fw/*.json
 DEFAULT_CONFIG_PATH = "/etc/fw/default/config.json"  # допущение: в спецификации задан только каталог (с. 30)
 
-COMMANDS = ("integrity.check", "integrity.status", "integrity.restore", "integrity.update_baseline")
+COMMANDS = ("integrity.check", "integrity.status", "integrity.restore",
+            "integrity.update_baseline", "config.get", "config.set")
 
 # Источники команд
 ALLOWED_SRC = {
@@ -35,6 +36,8 @@ ALLOWED_SRC = {
     "integrity.status": ("cli", "web"),
     "integrity.restore": ("cli", "web"),
     "integrity.update_baseline": ("cli", "web", "authd"),
+    "config.get": ("cli", "web"),
+    "config.set": ("cli", "web"),
 }
 
 CHECK_PERIOD_MIN_SEC = 10
@@ -103,7 +106,18 @@ def handle(msg: dict, checker: Checker, em: Emergency):
         return "ok", _view(result, em), None, None
     if cmd == "integrity.restore":
         return _restore(msg.get("payload"), checker, em)
+    if cmd == "config.get":
+        return "ok", {"integrity_period_sec": checker.config["check_period_sec"]}, None, None
     if em.is_active():
+        return _error("M10")
+    if cmd == "config.set":
+        p = msg.get("payload") if isinstance(msg.get("payload"), dict) else {}
+        period = p.get("integrity_period_sec", p.get("check_period_sec"))
+        if type(period) is not int or not CHECK_PERIOD_MIN_SEC <= period <= CHECK_PERIOD_MAX_SEC:
+            return _error("M06", field="integrity_period_sec",
+                          allowed=f"{CHECK_PERIOD_MIN_SEC}–{CHECK_PERIOD_MAX_SEC}")
+        checker.set_period(period)
+        return "ok", {"integrity_period_sec": period}, None, None
         return _error("M10")
     try:
         checker.update_baseline(msg["src"])

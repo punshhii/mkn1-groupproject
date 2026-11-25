@@ -67,6 +67,7 @@ class Checker:
         self._last = None
         self._lock = threading.Lock()  # проверка и обновление эталона идут из разных потоков сервера
         self._stopped = threading.Event()
+        self._wake = threading.Event()
         self._thread = None
 
     def check(self):
@@ -139,13 +140,25 @@ class Checker:
                         errors.append({"path": path, "reason": str(e)})
             return self._check(), errors
 
+    def set_period(self, period_sec: int) -> None:
+        """Обновить период проверки (FR-41a) и пересчитать ожидание потока."""
+        self.config["check_period_sec"] = period_sec
+        self._wake.set()
+
     def start_periodic(self) -> None:
         """Запустить проверку с периодом check_period_sec."""
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
     def _run(self) -> None:
-        while not self._stopped.wait(self.config["check_period_sec"]):
+        while not self._stopped.is_set():
+            period = self.config["check_period_sec"]
+            woken = self._wake.wait(period)
+            self._wake.clear()
+            if self._stopped.is_set():
+                break
+            if woken:
+                continue
             try:
                 self.check()
             except Exception as e:  # контроль не должен прекратиться из-за одного сбоя
@@ -154,4 +167,6 @@ class Checker:
     def stop(self) -> None:
         """Остановить периодическую проверку."""
         self._stopped.set()
-        self._thread.join()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join()

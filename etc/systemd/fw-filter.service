@@ -1,12 +1,17 @@
 [Unit]
 Description=ПО МЭ: ПС-1 Фильтрация
-After=network.target
+After=network.target fw-logd.service fw-integrityd.service
+Wants=fw-logd.service fw-integrityd.service
 
 [Service]
 User=fw-filter
+Group=fw-mgmt
 RuntimeDirectory=fw
+RuntimeDirectoryMode=2770
 RuntimeDirectoryPreserve=yes
-ExecStart=/usr/lib/fw/bin/fw-filter
+Environment=FW_RUN_DIR=/run/fw
+ExecStartPre=+/usr/lib/fw/bin/fw-ifprep /etc/fw/config.json
+ExecStart=/usr/lib/fw/bin/fw-filter --config /etc/fw/config.json --policy /etc/fw/policy.json --sock /run/fw/filter.sock --logd /run/fw/logd.sock --logd-packets /run/fw/logd-packets.sock
 Restart=on-failure
 AmbientCapabilities=CAP_NET_RAW
 CapabilityBoundingSet=CAP_NET_RAW

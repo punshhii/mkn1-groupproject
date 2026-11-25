@@ -1,0 +1,4 @@
+#!/bin/sh
+# Точка входа ПС-3 CLI для локальной консоли и SSH ForceCommand (FR-02).
+export PYTHONPATH="/usr/lib/fw/common:/usr/lib/fw/cli"
+exec /usr/bin/python3 -m fw_cli --run-dir /run/fw --config /etc/fw/config.json --net system

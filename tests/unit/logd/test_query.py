@@ -232,6 +232,41 @@ class TestQueryPackets(unittest.TestCase):
         # Вторая запись с конца — это UDP (11:00:00)
         self.assertEqual(result["items"][0]["protocol"], "UDP")
 
+    def test_query_binary_packet_filtering_and_formatting(self):
+        """Фильтрация и форматирование бинарных записей packet_log (int поля -> IP/MAC/имена)."""
+        plog = MockPacketLog([
+            {
+                "ts_us": 1730970000000000,
+                "action": 0,
+                "in_iface": 1,
+                "out_count": 1,
+                "out_ifaces": [2],
+                "rule_id": 3,
+                "conn_id": 7,
+                "eth_proto": 0,
+                "ip_proto": 6,
+                "smac": 0xAABBCCDDEEFF,
+                "dmac": 0x112233445566,
+                "src_ip": 0x0A000001,
+                "dst_ip": 0x0A000002,
+                "sport": 50000,
+                "dport": 80,
+            }
+        ])
+        res = query_packets(
+            plog,
+            {"action": "accept", "in_iface": "ens4", "out_iface": "ens5", "src_ip": "10.0.0.0/24", "dport": "80-90"},
+            page=1,
+            page_size=10,
+            ifaces=["ens3", "ens4", "ens5"],
+        )
+        self.assertEqual(res["total"], 1)
+        it = res["items"][0]
+        self.assertEqual(it["action"], "accept")
+        self.assertEqual(it["src_ip"], "10.0.0.1")
+        self.assertEqual(it["smac"], "AA:BB:CC:DD:EE:FF")
+        self.assertEqual(it["protos"], "Ethernet/IPv4/TCP")
+
 
 if __name__ == "__main__":
     unittest.main()

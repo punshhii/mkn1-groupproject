@@ -84,7 +84,7 @@ class SocketTest(unittest.TestCase):
         first = listener.start(self.path)
         try:
             self.assertIsNotNone(first.srv)
-            self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+            self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o660)
             r = protocol.request(self.path, "integrityd", "cli", "emergency.enter",
                                  {"error_code": "M08"})
             self.assertEqual(r["status"], "ok")

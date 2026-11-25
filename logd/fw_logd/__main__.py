@@ -36,7 +36,9 @@ COMMANDS = (
     "log.query.events",
     "log.query.packets",
     "log.packets.clear",
-    "log.flush"
+    "log.flush",
+    "config.get",
+    "config.set",
 )
 
 _IN_MAP = {"code": "event_code", "actor": "actor_id", "ip": "actor_ip", "cmd": "command"}
@@ -81,7 +83,8 @@ def load_config(path: str = "/etc/fw/config.json") -> dict:
         "packets_max_bytes": 104857600,     # 100 МБ в байтах
         "packets_block_records": 4096,
         "packets_flush_interval_ms": 1000,
-        "default_page_size": 20
+        "default_page_size": 20,
+        "ifaces": [],
     }
 
     if os.path.exists(path):
@@ -94,8 +97,13 @@ def load_config(path: str = "/etc/fw/config.json") -> dict:
                         config.update(file_config["logd"])
                     else:
                         config.update(file_config)
-        except Exception:
-            t(f"fw-logd: предупреждение при чтении конфига {path}: {e}", file=sys.stderr)
+                    if isinstance(file_config.get("ifaces"), list):
+                        config["ifaces"] = [
+                            i["name"] for i in file_config["ifaces"]
+                            if isinstance(i, dict) and i.get("name")
+                        ]
+        except Exception as e:
+            print(f"fw-logd: предупреждение при чтении конфига {path}: {e}", file=sys.stderr)
 
 
     return config
@@ -171,7 +179,7 @@ def make_handler(conn: sqlite3.Connection, plog: PacketLog, config: dict):
                 page = payload.get("page", 1)
                 page_size = payload.get("page_size", config.get("page_size", 20))
                 filters = payload.get("filters", payload)
-                result = query_packets(plog, filters, page, page_size)
+                result = query_packets(plog, filters, page, page_size, ifaces=config.get("ifaces"))
                 return "ok", result, None, None
 
             elif cmd == "log.flush":
@@ -179,11 +187,52 @@ def make_handler(conn: sqlite3.Connection, plog: PacketLog, config: dict):
                 rotation.enforce_packet_limit(plog, default_emit_event)
                 return "ok", None, None, None
 
-
             elif cmd == "log.packets.clear":
                 actor = payload.get("actor") or msg.get("actor") or {}
                 rotation.clear_packets(plog, actor, _build_emitter(actor))
                 return "ok", None, None, None
+
+            elif cmd == "config.get":
+                return "ok", {
+                    "events_max_bytes": config["events_max_bytes"],
+                    "packets_max_bytes": config["packets_max_bytes"],
+                    "events_log_max_mb": max(1, config["events_max_bytes"] // (1024 * 1024)),
+                    "packets_log_max_mb": max(1, config["packets_max_bytes"] // (1024 * 1024)),
+                }, None, None
+
+            elif cmd == "config.set":
+                events_mb = payload.get("events_log_max_mb")
+                packets_mb = payload.get("packets_log_max_mb")
+                events_bytes = payload.get("events_max_bytes")
+                packets_bytes = payload.get("packets_max_bytes")
+
+                if events_mb is not None:
+                    if type(events_mb) is not int or not (1 <= events_mb <= 1024):
+                        raise ValueError("M06")
+                    events_bytes = events_mb * 1024 * 1024
+                if packets_mb is not None:
+                    if type(packets_mb) is not int or not (1 <= packets_mb <= 2048):
+                        raise ValueError("M06")
+                    packets_bytes = packets_mb * 1024 * 1024
+
+                if events_bytes is not None:
+                    if type(events_bytes) is not int or events_bytes < 4096:
+                        raise ValueError("M06")
+                    config["events_max_bytes"] = events_bytes
+                if packets_bytes is not None:
+                    if type(packets_bytes) is not int or packets_bytes < RECORD_SIZE:
+                        raise ValueError("M06")
+                    config["packets_max_bytes"] = packets_bytes
+                    with getattr(plog, "_lock", threading.RLock()):
+                        plog.limit_bytes = packets_bytes
+                        plog.max_records = packets_bytes // RECORD_SIZE
+
+                return "ok", {
+                    "events_max_bytes": config["events_max_bytes"],
+                    "packets_max_bytes": config["packets_max_bytes"],
+                    "events_log_max_mb": max(1, config["events_max_bytes"] // (1024 * 1024)),
+                    "packets_log_max_mb": max(1, config["packets_max_bytes"] // (1024 * 1024)),
+                }, None, None
 
         except ValueError as val_err:
             err_str = str(val_err)
@@ -204,6 +253,7 @@ def _packet_socket_worker(pkt_sock_path: str, plog: PacketLog) -> None:
 
     srv_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv_sock.bind(pkt_sock_path)
+    os.chmod(pkt_sock_path, 0o660)
     srv_sock.listen(16)
 
     while True:

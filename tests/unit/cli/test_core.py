@@ -143,10 +143,12 @@ class AccessTest(_Stand):
         self.assertEqual(checks, ["rule list", "whoami", "state table"])
         self.assertNotIn("auth.ping", [name for name, _ in sent])
 
-    def test_not_implemented(self):
-        r = self.run_cmd("config show current", self.login())
+    def test_unknown_handler_fallback(self):
+        s = self.login()
+        self.core._handlers.pop("time show")
+        r = self.run_cmd("time show", s)
         self.assertTrue(r.error)
-        self.assertIn("config show current", r.text)
+        self.assertIn("time show", r.text)
 
 
 class NoAuthdTest(_Stand):
@@ -380,6 +382,101 @@ class ReplTest(_Stand):
             return next(lines)
         repl.run(self.core, read=read, read_secret=lambda p: "admin123", write=lambda s: None)
         self.assertIn("admin@fw[EMERGENCY]> ", prompts)
+
+
+class ExtendedCommandsTest(_Stand):
+    """Тесты доработанных команд: log packets, integrity, config (FR-41a), sys/time/subsystem."""
+
+    def setUp(self):
+        super().setUp()
+        import json as _json
+        self._cfg_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._cfg_dir.cleanup)
+        d = self._cfg_dir.name
+        self.cfg_path = os.path.join(d, "config.json")
+        self.pol_path = os.path.join(d, "policy.json")
+        self.def_cfg = os.path.join(d, "default_config.json")
+        self.def_pol = os.path.join(d, "default_policy.json")
+        with open(self.def_cfg, "w", encoding="utf-8") as fh:
+            _json.dump({
+                "conntrack": {"tcp_syn_timeout_sec": 5, "arp_forwarding": False, "conntrack_enabled": True},
+                "logd": {"events_max_bytes": 52428800, "packets_max_bytes": 104857600},
+                "integrityd": {"check_period_sec": 60},
+                "mgmt": {"ssh_port": 22, "https_port": 8443},
+            }, fh)
+        with open(self.def_pol, "w", encoding="utf-8") as fh:
+            _json.dump({"version": 1, "rules": []}, fh)
+        from fw_cli import net as cli_net
+        self.core = core.Core(
+            run_dir=self.dir, ifaces=IFACES, mgmt=["eth0"], event_retry=False,
+            os_net=cli_net.SocketNet(os.path.join(self.dir, "os.sock")),
+            config_path=self.cfg_path, policy_path=self.pol_path,
+            default_config_path=self.def_cfg, default_policy_path=self.def_pol,
+        )
+
+    def test_log_packets_show_and_clear(self):
+        s = self.login()
+        out = self.run_cmd("log packets show", s).render()
+        self.assertIn("192.168.1.10:40000", out)
+        self.assertIn("Ethernet/IPv4/ICMP", out)
+        out_drop = self.run_cmd("log packets show action=drop", s).render()
+        self.assertNotIn("192.168.1.10:40000", out_drop)
+        self.assertEqual(self.run_cmd("log packets clear", s, confirm=False).text, "Операция отменена")
+        self.assertEqual(self.run_cmd("log packets clear", s, confirm=True).code, "M09")
+        self.assertEqual(self.run_cmd("log packets show", s).render(), "Записи не найдены")
+
+    def test_integrity_status_check_restore(self):
+        s = self.login()
+        self.assertIn("штатный", self.run_cmd("integrity status", s).render())
+        self.assertIn("Последняя проверка", self.run_cmd("integrity check", s).render())
+        self.assertGreaterEqual(len(mock_core.events("E42")), 1)
+        mock_core.set_broken("/etc/fw/policy.json")
+        self.assertIn("аварийной поддержки", self.run_cmd("integrity status", s).render())
+        self.assertEqual(self.run_cmd("config set tcp_syn_timeout_sec=10", s).code, "M10")
+        r = self.run_cmd("integrity restore /etc/fw/policy.json", s)
+        self.assertEqual(r.code, "M09")
+        self.assertIn("штатный", r.render())
+
+    def test_config_set_show_save_and_apply(self):
+        import json as _json
+        s = self.login()
+        self.assertEqual(self.run_cmd("config show saved", s).code, "M13")
+        r = self.run_cmd("config set tcp_syn_timeout_sec=12 arp_forwarding=on integrity_period_sec=120 ssh_port=2222", s)
+        self.assertEqual(r.code, "M09")
+        self.assertFalse(os.path.exists(self.cfg_path))
+        self.assertGreaterEqual(len(self.cli_events("E30")), 1)
+        cur = self.run_cmd("config show current", s).render()
+        self.assertIn("12", cur)
+        self.assertIn("2222", cur)
+        self.assertEqual(self.run_cmd("config save", s).code, "M09")
+        self.assertTrue(os.path.exists(self.cfg_path))
+        self.assertTrue(os.path.exists(self.pol_path))
+        with open(self.cfg_path, encoding="utf-8") as fh:
+            saved_cfg = _json.load(fh)
+        self.assertEqual(saved_cfg["conntrack"]["tcp_syn_timeout_sec"], 12)
+        self.assertEqual(saved_cfg["mgmt"]["ssh_port"], 2222)
+        self.assertIn("12", self.run_cmd("config show saved", s).render())
+        self.assertEqual(self.run_cmd("config apply default", s, confirm=True).code, "M09")
+        self.assertEqual(mock_core._state["filter_cfg"]["tcp_syn_timeout_sec"], 5)
+        self.assertEqual(mock_core._state["rules"], [])
+        self.assertEqual(self.run_cmd("config apply saved", s, confirm=True).code, "M09")
+        self.assertEqual(mock_core._state["filter_cfg"]["tcp_syn_timeout_sec"], 12)
+
+    def test_sys_time_subsystem_commands(self):
+        s = self.login()
+        self.assertIn("fw-stand", self.run_cmd("sys info", s).render())
+        subs = self.run_cmd("subsystem list", s).render()
+        self.assertIn("filter", subs)
+        self.assertIn("работает", subs)
+        self.assertEqual(self.run_cmd("time set \"2026-11-25 14:30:00\"", s).code, "M09")
+        self.assertIn("2026-11-25 14:30:00", self.run_cmd("time show", s).render())
+        self.assertEqual(self.run_cmd("subsystem restart filter", s, confirm=True).code, "M09")
+        self.assertEqual(mock_core._state["restarted"], ["filter"])
+        self.assertGreaterEqual(len(self.cli_events("E13")), 1)
+        self.assertGreaterEqual(len(self.cli_events("E12")), 1)
+        r_shut = self.run_cmd("sys shutdown", s, confirm=True)
+        self.assertTrue(r_shut.end_session)
+        self.assertEqual(mock_core._state["last_power_cmd"], "sys.shutdown")
 
 
 if __name__ == "__main__":

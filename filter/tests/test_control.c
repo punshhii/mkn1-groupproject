@@ -439,6 +439,53 @@ static void test_logd_events_emission(void) {
     pktlog_cleanup();
 }
 
+/* -------------------------------------------------------------
+ * Тест: динамическое обновление конфигурации (config.get / config.set)
+ * ------------------------------------------------------------- */
+static void test_config_get_and_set(void) {
+    g_tests_run++;
+    rules_init();
+    ct_init();
+    pktlog_init();
+    unlink(TEST_SOCK_PATH);
+    TEST_ASSERT(control_init(TEST_SOCK_PATH, NULL) == 0);
+
+    char *resp = client_exchange(TEST_SOCK_PATH,
+        "{\"msg_id\":201,\"type\":\"request\",\"src\":\"cli\",\"dst\":\"filter\","
+        "\"cmd\":\"config.set\",\"ts\":\"2026-01-01T00:00:00Z\","
+        "\"payload\":{\"tcp_syn_timeout_sec\":12,\"arp_forwarding\":true,\"conntrack_enabled\":false}}");
+    TEST_ASSERT(resp != NULL);
+    TEST_ASSERT(strstr(resp, "\"status\":\"ok\"") != NULL);
+    TEST_ASSERT(strstr(resp, "\"tcp_syn_timeout_sec\":12") != NULL);
+    TEST_ASSERT(strstr(resp, "\"arp_forwarding\":true") != NULL);
+    TEST_ASSERT(strstr(resp, "\"conntrack_enabled\":false") != NULL);
+    free(resp);
+
+    TEST_ASSERT(rules_get_arp_forwarding() == true);
+    TEST_ASSERT(ct_is_enabled() == false);
+
+    /* Недопустимое значение отбрасывается с M06 без порчи прежних настроек */
+    resp = client_exchange(TEST_SOCK_PATH,
+        "{\"msg_id\":202,\"type\":\"request\",\"src\":\"cli\",\"dst\":\"filter\","
+        "\"cmd\":\"config.set\",\"ts\":\"2026-01-01T00:00:00Z\","
+        "\"payload\":{\"tcp_syn_timeout_sec\":9999}}");
+    TEST_ASSERT(resp != NULL);
+    TEST_ASSERT(strstr(resp, "\"error_code\":\"M06\"") != NULL);
+    free(resp);
+
+    resp = client_exchange(TEST_SOCK_PATH,
+        "{\"msg_id\":203,\"type\":\"request\",\"src\":\"cli\",\"dst\":\"filter\","
+        "\"cmd\":\"config.get\",\"ts\":\"2026-01-01T00:00:00Z\",\"payload\":{}}");
+    TEST_ASSERT(resp != NULL);
+    TEST_ASSERT(strstr(resp, "\"tcp_syn_timeout_sec\":12") != NULL);
+    free(resp);
+
+    control_cleanup();
+    ct_cleanup();
+    rules_cleanup();
+    pktlog_cleanup();
+}
+
 int main(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[1], "--server") == 0) {
         const char *sp = argv[2];
@@ -465,6 +512,7 @@ int main(int argc, char **argv) {
     test_rule_json_roundtrip();
     test_control_server_lifecycle();
     test_logd_events_emission();
+    test_config_get_and_set();
 
     printf("==> test_control PASSED (%d test groups, %d assertions verified)\n",
            g_tests_run, g_asserts_passed);

@@ -118,8 +118,8 @@ start_real() {  # start_real ИМЯ
         [ -x "$REPO/filter/fw-filter" ] || make -C "$REPO/filter" >"$LOGS/filter-build.log" 2>&1 \
             || { echo "run_stand: сборка filter не удалась, см. $LOGS/filter-build.log" >&2; exit 1; }
         [ -f "$FILTER_CONFIG" ] || { echo "run_stand: нет конфигурации filter $FILTER_CONFIG (--filter-config)" >&2; exit 1; }
-        "$REPO/filter/fw-filter" --config "$FILTER_CONFIG" --sock "$RUN_DIR/filter.sock" \
-            --logd "$RUN_DIR/logd.sock" >"$LOGS/filter.log" 2>&1 &
+        FW_RUN_DIR="$RUN_DIR" "$REPO/filter/fw-filter" --config "$FILTER_CONFIG" --sock "$RUN_DIR/filter.sock" \
+            --logd "$RUN_DIR/logd.sock" --logd-packets "$RUN_DIR/logd-packets.sock" >"$LOGS/filter.log" 2>&1 &
     else
         if [ ! -f "$REPO/$n/$pkg/__main__.py" ]; then
             echo "run_stand: настоящей $n нет в $REPO/$n/$pkg (её ветка ещё не влита в эту рабочую копию)" >&2

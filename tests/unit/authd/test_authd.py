@@ -187,6 +187,48 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(status, "ok")
         self.assertEqual(payload["status"], "pong")
 
+    def test_save_accounts_in_place_when_parent_dir_not_writable(self):
+        from unittest import mock
+        inode_before = os.stat(self.tmp_path).st_ino
+        with mock.patch("os.access", return_value=False):
+            accounts.add_user("auditor", "Audit_12345", "ro", path=self.tmp_path)
+        self.assertEqual(os.stat(self.tmp_path).st_ino, inode_before)
+        loaded = accounts.load_accounts(self.tmp_path)
+        self.assertIn("auditor", loaded)
+        self.assertEqual(loaded["auditor"]["role"], "ro")
+
+    def test_session_kill_notifies_client_terminate(self):
+        import tempfile, time
+        from fwcommon import protocol
+        with tempfile.TemporaryDirectory() as d:
+            __main__.set_run_dir(d)
+            received = []
+            def handler(msg):
+                received.append(msg)
+                return "ok", {}, None, None
+            srv = protocol.serve(os.path.join(d, "cli.sock"), "cli", handler)
+            import threading
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                rw_s, _, _ = sessions.create_session("admin", "rw", source="cli")
+                ro_s, _, _ = sessions.create_session("viewer", "ro", source="cli")
+                st, _, ec, _ = __main__.dispatch_request({
+                    "cmd": "session.kill",
+                    "payload": {"session_id": rw_s["session_id"], "target_session_id": ro_s["session_id"]},
+                })
+                self.assertEqual((st, ec), ("ok", None))
+                for _ in range(100):
+                    if received:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(len(received), 1)
+                self.assertEqual(received[0]["cmd"], "session.terminate")
+                self.assertEqual(received[0]["payload"]["session_id"], ro_s["session_id"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                __main__.set_run_dir(__main__.DEFAULT_RUN_DIR)
+
 
 if __name__ == "__main__":
     unittest.main()

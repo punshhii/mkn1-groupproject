@@ -1,6 +1,8 @@
-# ШАБЛОН. Реальные пути и допустимые аргументы уточнить; проверять visudo -c.
-# ПС-3 и ПС-4: только фиксированный список команд, без пароля.
+# Фиксированный список команд sudo для подсистем ПО МЭ (проверять: visudo -c).
+# ПС-3 CLI и ПС-4 WEB: управление интерфейсами, маршрутами, временем и службами без пароля.
+User_Alias FW_UI = fw-cli, fw-web
 Cmnd_Alias FW_SYS = /usr/sbin/ip *, /usr/sbin/route *, /usr/bin/timedatectl *, /usr/bin/systemctl restart fw-*, /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff
-fw-cli, fw-web ALL=(root) NOPASSWD: FW_SYS
-# ПС-6: замена контролируемых файлов при восстановлении (скрипт добавить при реализации restore).
-# fw-integrity ALL=(root) NOPASSWD: /usr/lib/fw/bin/fw-restore *
+FW_UI ALL=(root) NOPASSWD: FW_SYS
+
+# ПС-6 Целостность: замена контролируемых файлов из проверенной резервной копии (FR-49).
+fw-integrityd ALL=(root) NOPASSWD: /usr/lib/fw/bin/fw-restore *

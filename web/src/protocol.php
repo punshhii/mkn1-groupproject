@@ -52,9 +52,41 @@ final class FwProtocol
 
     private static ?int $nextId = null;
     private static ?array $messages = null;
+    private static ?array $validation = null;
 
     /** Путь к common/messages.json (можно переопределить при установке). */
     public static string $messagesPath = __DIR__ . '/../../common/messages.json';
+
+    private static function findCommonFile(string $filename, ?string $explicit = null): ?string
+    {
+        if ($explicit !== null && is_file($explicit)) {
+            return $explicit;
+        }
+        $envDir = getenv('FW_COMMON_DIR');
+        $candidates = [];
+        if (is_string($envDir) && $envDir !== '') {
+            $candidates[] = rtrim($envDir, '/') . '/' . $filename;
+        }
+        $candidates[] = __DIR__ . '/../../common/' . $filename;
+        $candidates[] = '/usr/lib/fw/common/' . $filename;
+        foreach ($candidates as $path) {
+            if (is_file($path)) {
+                return $path;
+            }
+        }
+        return null;
+    }
+
+    /** Спецификация валидации из common/validation.json. */
+    public static function validationSpec(): array
+    {
+        if (self::$validation === null) {
+            $path = self::findCommonFile('validation.json');
+            $raw = $path !== null ? @file_get_contents($path) : false;
+            self::$validation = is_string($raw) ? (json_decode($raw, true) ?: []) : [];
+        }
+        return self::$validation;
+    }
 
     public static function nowIso(): string
     {
@@ -306,7 +338,11 @@ final class FwProtocol
     public static function messageText(string $code, array $kw = []): string
     {
         if (self::$messages === null) {
-            $raw = @file_get_contents(self::$messagesPath);
+            $default = __DIR__ . '/../../common/messages.json';
+            $path = self::$messagesPath !== $default
+                ? self::$messagesPath
+                : self::findCommonFile('messages.json', self::$messagesPath);
+            $raw = $path !== null ? @file_get_contents($path) : false;
             self::$messages = is_string($raw) ? (json_decode($raw, true) ?: []) : [];
         }
         $text = self::$messages[$code] ?? $code;

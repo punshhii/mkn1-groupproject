@@ -36,7 +36,7 @@ const FW_SECTIONS = [
     'system' => 'Система',
 ];
 
-const FW_READY_SECTIONS = ['status', 'conntrack', 'admins', 'network'];
+const FW_READY_SECTIONS = ['status', 'policy', 'conntrack', 'logs', 'config', 'admins', 'network', 'system'];
 
 const FW_EMERGENCY_SECTIONS = [
     'status' => true,
@@ -130,7 +130,11 @@ table{border-collapse:collapse;margin:.5em 0}
 th,td{border:1px solid #ccc;padding:.25em .6em;text-align:left;vertical-align:top}
 th{background:#eef1f4}
 form{display:inline}
-.box{margin:1em 0}
+.box{margin:1em 0;padding:.8em;background:#fff;border:1px solid #ddd;border-radius:3px}
+.box label{display:inline-block;margin:.3em .6em .3em 0}
+.tabs{margin:.6em 0 1em}
+.tabs a{display:inline-block;padding:.3em .8em;margin-right:.3em;border:1px solid #ccc;background:#eef1f4;color:#222;text-decoration:none}
+.tabs a.current{background:#2d3e50;color:#fff;border-color:#2d3e50}
 .empty{color:#777}
 .login{max-width:22em;margin:5em auto;padding:1.5em;background:#fff;border:1px solid #ddd}
 .login form{display:block}

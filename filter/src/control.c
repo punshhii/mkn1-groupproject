@@ -500,6 +500,86 @@ static int handle_stats_get(json_buf_t *res_pl) {
     return 0;
 }
 
+static int parse_u32_param(const json_value_t *obj, const char *key,
+                           uint32_t min_v, uint32_t max_v, uint32_t *out_val) {
+    const json_value_t *v = json_obj_get(obj, key);
+    if (!v) return 0; /* Не задано — оставляем текущее */
+    if (v->type != JSON_TYPE_NUMBER) return -1;
+    int64_t n = (int64_t)v->u.num_val;
+    if ((double)n != v->u.num_val || n < (int64_t)min_v || n > (int64_t)max_v) {
+        return -1;
+    }
+    *out_val = (uint32_t)n;
+    return 0;
+}
+
+static int parse_bool_param(const json_value_t *obj, const char *key, bool *out_val) {
+    const json_value_t *v = json_obj_get(obj, key);
+    if (!v) return 0;
+    if (v->type != JSON_TYPE_BOOL) return -1;
+    *out_val = v->u.bool_val;
+    return 0;
+}
+
+static int handle_config_get(json_buf_t *res_pl) {
+    conntrack_config_t cfg;
+    ct_get_config(&cfg);
+    json_buf_printf(res_pl,
+        "{\"tcp_syn_timeout_sec\":%u,\"tcp_est_timeout_sec\":%u,\"tcp_fin_timeout_sec\":%u,"
+        "\"udp_timeout_no_reply\":%u,\"udp_timeout_reply\":%u,\"icmp_timeout_sec\":%u,"
+        "\"state_table_size\":%u,\"conntrack_enabled\":%s,\"arp_forwarding\":%s}",
+        cfg.tcp_syn_timeout_sec,
+        cfg.tcp_est_timeout_sec,
+        cfg.tcp_fin_timeout_sec,
+        cfg.udp_timeout_no_reply,
+        cfg.udp_timeout_reply,
+        cfg.icmp_timeout_sec,
+        cfg.state_table_size,
+        ct_is_enabled() ? "true" : "false",
+        rules_get_arp_forwarding() ? "true" : "false");
+    return 0;
+}
+
+static int handle_config_set(const json_value_t *payload, json_buf_t *res_pl,
+                             const char **err_code, const char **err_msg) {
+    if (!payload || payload->type != JSON_TYPE_OBJECT) {
+        *err_code = "M06";
+        *err_msg = "Некорректный формат параметров конфигурации";
+        return -1;
+    }
+
+    conntrack_config_t cfg;
+    ct_get_config(&cfg);
+    bool was_enabled = ct_is_enabled();
+    bool ct_enabled = was_enabled;
+    bool arp_fwd = rules_get_arp_forwarding();
+
+    if (parse_u32_param(payload, "tcp_syn_timeout_sec", 1, 300, &cfg.tcp_syn_timeout_sec) != 0 ||
+        parse_u32_param(payload, "tcp_est_timeout_sec", 60, 86400, &cfg.tcp_est_timeout_sec) != 0 ||
+        parse_u32_param(payload, "tcp_fin_timeout_sec", 5, 300, &cfg.tcp_fin_timeout_sec) != 0 ||
+        parse_u32_param(payload, "udp_timeout_no_reply", 5, 300, &cfg.udp_timeout_no_reply) != 0 ||
+        parse_u32_param(payload, "udp_timeout_reply", 10, 3600, &cfg.udp_timeout_reply) != 0 ||
+        parse_u32_param(payload, "icmp_timeout_sec", 1, 300, &cfg.icmp_timeout_sec) != 0 ||
+        parse_u32_param(payload, "state_table_size", 1024, 1048576, &cfg.state_table_size) != 0 ||
+        parse_bool_param(payload, "conntrack_enabled", &ct_enabled) != 0 ||
+        parse_bool_param(payload, "arp_forwarding", &arp_fwd) != 0) {
+        *err_code = "M06";
+        *err_msg = "Недопустимое значение параметра конфигурации";
+        return -1;
+    }
+
+    cfg.conntrack_enabled = ct_enabled;
+    ct_set_config(&cfg);
+    if (ct_enabled && !was_enabled) {
+        ct_enable();
+    } else if (!ct_enabled && was_enabled) {
+        ct_disable();
+    }
+    rules_set_arp_forwarding(arp_fwd);
+
+    return handle_config_get(res_pl);
+}
+
 /* -------------------------------------------------------------
  * Request Dispatcher & Deduplication
  * ------------------------------------------------------------- */
@@ -567,6 +647,10 @@ static char *process_json_request(const char *req_str) {
         ret = handle_state_clear(&res_pl);
     } else if (strcmp(cmd, "stats.get") == 0) {
         ret = handle_stats_get(&res_pl);
+    } else if (strcmp(cmd, "config.get") == 0) {
+        ret = handle_config_get(&res_pl);
+    } else if (strcmp(cmd, "config.set") == 0) {
+        ret = handle_config_set(payload, &res_pl, &err_code, &err_msg);
     } else {
         err_code = "M14";
         err_msg = "Ошибка: неизвестная команда. Введите help";
@@ -674,7 +758,7 @@ int control_init(const char *sock_path, const char *logd_sock_path) {
         return -1;
     }
 
-    chmod(s_sock_path, 0666);
+    chmod(s_sock_path, 0660);
 
     if (listen(s_server_fd, 16) != 0) {
         close(s_server_fd);

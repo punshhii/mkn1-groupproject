@@ -1,11 +1,17 @@
 [Unit]
 Description=ПО МЭ: ПС-5 Авторизация
-After=network.target
+After=network.target fw-logd.service
+Wants=fw-logd.service
 
 [Service]
-User=fw-auth
+User=fw-authd
+Group=fw-mgmt
 RuntimeDirectory=fw
+RuntimeDirectoryMode=2770
 RuntimeDirectoryPreserve=yes
+Environment=PYTHONPATH=/usr/lib/fw/common:/usr/lib/fw/authd
+Environment=FW_CONFIG=/etc/fw/config.json
+Environment=FW_RUN_DIR=/run/fw
 ExecStart=/usr/bin/python3 -m fw_authd
 Restart=on-failure
 NoNewPrivileges=yes

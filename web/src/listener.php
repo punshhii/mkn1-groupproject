@@ -73,14 +73,14 @@ function fw_listener_run(string $runDir): int
     if (file_exists($path)) {
         unlink($path);  // оставлен завершившимся процессом
     }
-    $old = umask(0077);
+    $old = umask(0007);
     $srv = @stream_socket_server('unix://' . $path, $errno, $errstr);
     umask($old);
     if ($srv === false) {
         fwrite(STDERR, "fw-web-listener: $path: $errstr\n");
         return 1;
     }
-    chmod($path, 0600);
+    chmod($path, 0660);
     if (!is_file(FwInbox::statePath($runDir))) {
         FwInbox::save($runDir, FwInbox::initial());
     }

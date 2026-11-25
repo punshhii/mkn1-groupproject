@@ -142,8 +142,17 @@ def save_accounts(
     if dir_name:
         os.makedirs(dir_name, exist_ok=True)
     # Атомарная запись: временный файл с правами 0600 + os.replace.
-    # Файл с хэшами паролей не должен читаться другими пользователями ОС (FR-37),
-    # а сбой посреди записи не должен оставить повреждённый accounts.json.
+    # Если каталог (/etc/fw, 0750 root:fw-mgmt) закрыт на запись для fw-authd,
+    # а целевой файл уже существует — перезаписываем его на месте, сохраняя ACL.
+    can_replace = os.access(dir_name or ".", os.W_OK)
+    if not can_replace and os.path.exists(path):
+        fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(accounts, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        return
+
     tmp_path = path + ".tmp"
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:

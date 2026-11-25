@@ -26,6 +26,7 @@ replay_pid*
 # C build
 *.o
 filter/fw-filter
+dist/
 
 # Python
 __pycache__/

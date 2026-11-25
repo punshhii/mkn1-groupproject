@@ -565,6 +565,28 @@ def _h_log_flush(msg):
     return _ok({"flushed": True})
 
 
+def _h_log_config_get(msg):
+    with _lock:
+        c = _state.setdefault("logd_cfg", {"events_log_max_mb": 50, "packets_log_max_mb": 100})
+        return _ok({"events_log_max_mb": c["events_log_max_mb"],
+                    "packets_log_max_mb": c["packets_log_max_mb"],
+                    "events_max_bytes": c["events_log_max_mb"] * 1024 * 1024,
+                    "packets_max_bytes": c["packets_log_max_mb"] * 1024 * 1024})
+
+
+def _h_log_config_set(msg):
+    p = msg["payload"]
+    with _lock:
+        c = _state.setdefault("logd_cfg", {"events_log_max_mb": 50, "packets_log_max_mb": 100})
+        for k, hi in (("events_log_max_mb", 1024), ("packets_log_max_mb", 2048)):
+            if k in p:
+                v = p[k]
+                if not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= hi:
+                    return _bad(k, "1–%d" % hi)
+                c[k] = v
+        return _h_log_config_get(msg)
+
+
 # --------------------------------------------------------------------------
 # ПС-6 integrityd
 # --------------------------------------------------------------------------
@@ -607,6 +629,21 @@ def _h_integrity_restore(msg):
 
 def _h_integrity_update_baseline(msg):
     return _ok({"updated": True})
+
+
+def _h_integrity_config_get(msg):
+    with _lock:
+        return _ok({"integrity_period_sec": _state.setdefault("integrity_period_sec", 60)})
+
+
+def _h_integrity_config_set(msg):
+    p = msg["payload"]
+    v = p.get("integrity_period_sec")
+    if not isinstance(v, int) or isinstance(v, bool) or not 10 <= v <= 3600:
+        return _bad("integrity_period_sec", "10–3600")
+    with _lock:
+        _state["integrity_period_sec"] = v
+    return _ok({"integrity_period_sec": v})
 
 
 # --------------------------------------------------------------------------
@@ -791,6 +828,83 @@ def _h_stats_get(msg):
                     "active_sessions": len(_state["ct_entries"]), "pktlog_dropped": 0})
 
 
+_FILTER_CFG_BOUNDS = {
+    "tcp_syn_timeout_sec": (1, 300), "tcp_est_timeout_sec": (60, 86400),
+    "tcp_fin_timeout_sec": (5, 300), "udp_timeout_no_reply": (5, 300),
+    "udp_timeout_reply": (10, 3600), "icmp_timeout_sec": (1, 300),
+    "state_table_size": (1024, 1048576),
+}
+
+
+def _filter_cfg_state():
+    return _state.setdefault("filter_cfg", {
+        "tcp_syn_timeout_sec": 5, "tcp_est_timeout_sec": 3600, "tcp_fin_timeout_sec": 30,
+        "udp_timeout_no_reply": 15, "udp_timeout_reply": 60, "icmp_timeout_sec": 5,
+        "state_table_size": 65536, "conntrack_enabled": True, "arp_forwarding": False,
+    })
+
+
+def _h_filter_config_get(msg):
+    with _lock:
+        cfg = dict(_filter_cfg_state())
+        cfg["conntrack_enabled"] = _state["ct_enabled"]
+        return _ok(cfg)
+
+
+def _h_filter_config_set(msg):
+    p = msg["payload"]
+    with _lock:
+        cfg = _filter_cfg_state()
+        for k, v in p.items():
+            if k in _FILTER_CFG_BOUNDS:
+                lo, hi = _FILTER_CFG_BOUNDS[k]
+                if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+                    return _bad(k, "%d–%d" % (lo, hi))
+            elif k in ("conntrack_enabled", "arp_forwarding"):
+                if not isinstance(v, bool):
+                    return _bad(k, "true, false")
+        cfg.update(p)
+        if "conntrack_enabled" in p:
+            _state["ct_enabled"] = p["conntrack_enabled"]
+        out = dict(cfg)
+        out["conntrack_enabled"] = _state["ct_enabled"]
+        return _ok(out)
+
+
+def _h_time_show(msg):
+    with _lock:
+        return _ok({"datetime": _state.get("custom_time") or _wall()})
+
+
+def _h_time_set(msg):
+    dt = msg["payload"].get("datetime")
+    if not isinstance(dt, str) or not _TS_RE.match(dt):
+        return _bad("datetime", "ГГГГ-ММ-ДД чч:мм:сс")
+    with _lock:
+        _state["custom_time"] = dt
+    return _ok({"datetime": dt})
+
+
+def _h_subsystem_restart(msg):
+    name = msg["payload"].get("name")
+    if name not in ("filter", "logd", "authd", "integrityd", "cli", "web"):
+        return _bad("name", "filter, logd, authd, integrityd, cli, web")
+    with _lock:
+        _state.setdefault("restarted", []).append(name)
+    return _ok({"restarted": name})
+
+
+def _h_sys_info(msg):
+    return _ok({"hostname": "fw-stand", "cpu": 2, "memory_mb": 2048,
+                "memory_used_mb": 256, "uptime_sec": 3600})
+
+
+def _h_sys_power(msg):
+    with _lock:
+        _state["last_power_cmd"] = msg["cmd"]
+    return _ok()
+
+
 _HANDLERS = {
     "authd": {
         "auth.login": _h_auth_login, "auth.logout": _h_auth_logout,
@@ -802,24 +916,28 @@ _HANDLERS = {
     "logd": {
         "log.write.event": _h_log_write_event, "log.query.events": _h_log_query_events,
         "log.query.packets": _h_log_query_packets, "log.packets.clear": _h_log_packets_clear,
-        "log.flush": _h_log_flush,
+        "log.flush": _h_log_flush, "config.get": _h_log_config_get, "config.set": _h_log_config_set,
     },
     "integrityd": {
         "integrity.status": _h_integrity_status, "integrity.check": _h_integrity_check,
         "integrity.restore": _h_integrity_restore,
         "integrity.update_baseline": _h_integrity_update_baseline,
+        "config.get": _h_integrity_config_get, "config.set": _h_integrity_config_set,
     },
     "filter": {
         "rule.replace": _h_rule_replace, "rule.get": _h_rule_get,
         "state.enable": _h_state_enable, "state.disable": _h_state_disable,
         "state.status": _h_state_status, "state.list": _h_state_list,
         "state.delete": _h_state_delete, "state.delete_all": _h_state_delete_all,
-        "stats.get": _h_stats_get,
+        "stats.get": _h_stats_get, "config.get": _h_filter_config_get, "config.set": _h_filter_config_set,
     },
     "os": {
         "if.list": _h_if_list, "if.up": _h_if_updown, "if.down": _h_if_updown,
         "if.ip": _h_if_ip,
         "route.list": _h_route_list, "route.add": _h_route_add, "route.del": _h_route_del,
+        "time.show": _h_time_show, "time.set": _h_time_set,
+        "subsystem.restart": _h_subsystem_restart, "sys.info": _h_sys_info,
+        "sys.reboot": _h_sys_power, "sys.shutdown": _h_sys_power,
     },
 }
 

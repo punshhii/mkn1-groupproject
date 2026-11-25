@@ -9,9 +9,10 @@
              команд. Политика доступа: рабочая таблица ПС-1 (rule.get);
              rule add/edit/enable/disable/del строят новую таблицу, пишут её во
              временный policy.json и отправляют rule.replace с путём к нему.
-             Реализованы группы rule, user, session, log events, state, if,
-             route, а также whoami, help, logout/exit. if ip и route — только
-             для управляющего интерфейса (is_mgmt в config.json).
+             Включены группы rule, user, session, log events/packets, state,
+             config, integrity, sys/time/subsystem, if, route, а также whoami,
+             help, logout/exit. if ip и route — только для управляющего
+             интерфейса (is_mgmt в config.json).
 Методы:
   - access_error — код отказа по режиму: None или M10
   - Result — результат команды: код сообщения и/или данные для вывода
@@ -158,8 +159,13 @@ class Core:
 
     def __init__(self, run_dir="/run/fw", ifaces=None, config_path=None, src="cli",
                  page_size=20, policy_dir=None, event_retry=True, inbox=None,
-                 mgmt=None, os_net=None):
+                 mgmt=None, os_net=None, policy_path=None,
+                 default_config_path=None, default_policy_path=None):
         self.run_dir = run_dir
+        self.config_path = config_path or CONFIG_PATHS[0]
+        self.policy_path = policy_path or os.path.join(os.path.dirname(self.config_path), "policy.json")
+        self.default_config_path = default_config_path or "/etc/fw/default/config.json"
+        self.default_policy_path = default_policy_path or "/etc/fw/default/policy.json"
         # управляющие интерфейсы (if ip и route — только для них) и доступ к сети ОС
         self.mgmt = list(mgmt) if mgmt is not None else load_mgmt(config_path)
         self.net = os_net or net.SystemNet()
@@ -168,6 +174,7 @@ class Core:
         self.ifaces = list(ifaces) if ifaces is not None else load_ifaces(config_path)
         self.page_size = page_size
         self.policy_dir = policy_dir or run_dir
+        self._mgmt_runtime = {}
         self.events = EventQueue(self.path("logd"), src, retry=event_retry)
         self._handlers = {
             "rule list": self._rule_list, "rule show": self._rule_show,
@@ -178,13 +185,27 @@ class Core:
             "user edit": self._user_edit, "user del": self._user_del,
             "session list": self._session_list, "session kill": self._session_kill,
             "log events show": self._log_events,
+            "log packets show": self._log_packets,
+            "log packets clear": self._log_packets_clear,
             "state status": self._state_status, "state table": self._state_table,
             "state enable": self._state_switch, "state disable": self._state_switch,
             "state delete": self._state_delete, "state delete all": self._state_delete_all,
+            "config show current": self._config_show_current,
+            "config show saved": self._config_show_saved,
+            "config save": self._config_save,
+            "config apply saved": self._config_apply,
+            "config apply default": self._config_apply,
+            "config set": self._config_set,
             "if list": self._if_list, "if show": self._if_show,
             "if up": self._if_link, "if down": self._if_link, "if ip": self._if_ip,
             "route list": self._route_list, "route add": self._route_add,
             "route del": self._route_del,
+            "sys info": self._sys_info, "time show": self._time_show, "time set": self._time_set,
+            "subsystem list": self._subsystem_list, "subsystem restart": self._subsystem_restart,
+            "sys reboot": self._sys_power, "sys shutdown": self._sys_power,
+            "integrity status": self._integrity_status,
+            "integrity check": self._integrity_check,
+            "integrity restore": self._integrity_restore,
             "whoami": self._whoami, "help": self._help,
             "logout": self._logout, "exit": self._logout,
         }
@@ -422,6 +443,272 @@ class Core:
                       rows=rows, footer=formatter.page_footer(values["page"], self.page_size,
                                                                p.get("total", len(rows))))
 
+    @staticmethod
+    def _pkt_endpoint(ip, port, mac):
+        if ip and str(ip) != "0.0.0.0":
+            return "%s:%s" % (ip, port) if port else str(ip)
+        return mac or "-"
+
+    def _log_packets(self, cmd, sess, values, rules, ask):
+        values["page_size"] = self.page_size
+        p = self.call("logd", "log.query.packets", values)
+        rows = []
+        for it in p.get("items", []):
+            outs = [self._iface(o) for o in (it.get("out_ifaces") or []) if o != 255]
+            rows.append({
+                "ts": it.get("ts"),
+                "action": "pass" if it.get("action") in ("accept", 0) else "drop",
+                "in_iface": self._iface(it.get("in_iface")),
+                "out": outs or "-",
+                "rule": it.get("rule_id") or "-",
+                "protos": it.get("protos") or "-",
+                "src": self._pkt_endpoint(it.get("src_ip"), it.get("sport"), it.get("smac")),
+                "dst": self._pkt_endpoint(it.get("dst_ip"), it.get("dport"), it.get("dmac")),
+            })
+        return Result(columns=[("ts", "Время"), ("action", "Действие"), ("in_iface", "Вход"),
+                               ("out", "Выход"), ("rule", "Правило"), ("protos", "Протокол"),
+                               ("src", "Источник"), ("dst", "Назначение")],
+                      rows=rows, footer=formatter.page_footer(values["page"], self.page_size,
+                                                               p.get("total", len(rows))))
+
+    def _log_packets_clear(self, cmd, sess, values, rules, ask):
+        self.call("logd", "log.packets.clear", {"actor": {"username": sess.username, "ip": sess.ip}})
+        return Result(code="M09")  # E34 регистрирует ПС-2
+
+    # -- конфигурации (ПС-1, ПС-2, ПС-6, файлы /etc/fw/*.json) ---------------
+
+    _FILTER_CFG_KEYS = (
+        "tcp_syn_timeout_sec", "tcp_est_timeout_sec", "tcp_fin_timeout_sec",
+        "udp_timeout_no_reply", "udp_timeout_reply", "icmp_timeout_sec",
+        "state_table_size", "conntrack_enabled", "arp_forwarding",
+    )
+    _LOGD_CFG_KEYS = ("packets_log_max_mb", "events_log_max_mb")
+    _MGMT_CFG_KEYS = ("ssh_port", "https_port")
+    _CONFIG_LABELS = (
+        ("tcp_syn_timeout_sec", "Таймаут TCP SYN, с"),
+        ("tcp_est_timeout_sec", "Таймаут TCP ESTABLISHED, с"),
+        ("tcp_fin_timeout_sec", "Таймаут TCP FIN, с"),
+        ("udp_timeout_no_reply", "Таймаут UDP без ответа, с"),
+        ("udp_timeout_reply", "Таймаут UDP с ответом, с"),
+        ("icmp_timeout_sec", "Таймаут ICMP, с"),
+        ("state_table_size", "Размер таблицы состояний"),
+        ("conntrack_enabled", "Контроль состояний"),
+        ("arp_forwarding", "Пересылка ARP"),
+        ("ssh_port", "Порт SSH"),
+        ("https_port", "Порт HTTPS"),
+        ("integrity_period_sec", "Период контроля целостности, с"),
+        ("packets_log_max_mb", "Лимит журнала пакетов, МБ"),
+        ("events_log_max_mb", "Лимит журнала событий, МБ"),
+        ("rules_count", "Количество правил"),
+    )
+
+    @staticmethod
+    def _read_json_opt(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return json.load(fh)
+        except OSError:
+            return None
+        except ValueError as e:
+            raise CommandError("M16", name=path)
+
+    def _base_config_dict(self):
+        data = self._read_json_opt(self.config_path) or self._read_json_opt(self.default_config_path)
+        return dict(data) if isinstance(data, dict) else {}
+
+    def _extract_params(self, cfg_dict, rules_count=None):
+        ct = cfg_dict.get("conntrack", {})
+        lg = cfg_dict.get("logd", {})
+        ig = cfg_dict.get("integrityd", {})
+        mg = cfg_dict.get("mgmt", {})
+        out = {
+            "tcp_syn_timeout_sec": ct.get("tcp_syn_timeout_sec", 5),
+            "tcp_est_timeout_sec": ct.get("tcp_est_timeout_sec", 3600),
+            "tcp_fin_timeout_sec": ct.get("tcp_fin_timeout_sec", 30),
+            "udp_timeout_no_reply": ct.get("udp_timeout_no_reply", 15),
+            "udp_timeout_reply": ct.get("udp_timeout_reply", 60),
+            "icmp_timeout_sec": ct.get("icmp_timeout_sec", 5),
+            "state_table_size": ct.get("state_table_size", 65536),
+            "conntrack_enabled": ct.get("conntrack_enabled", True),
+            "arp_forwarding": ct.get("arp_forwarding", False),
+            "ssh_port": mg.get("ssh_port", 22),
+            "https_port": mg.get("https_port", cfg_dict.get("web", {}).get("https_port", 8443)),
+            "integrity_period_sec": ig.get("check_period_sec", 60),
+            "packets_log_max_mb": max(1, int(lg.get("packets_max_bytes", 104857600)) // (1024 * 1024)),
+            "events_log_max_mb": max(1, int(lg.get("events_max_bytes", 52428800)) // (1024 * 1024)),
+        }
+        if rules_count is not None:
+            out["rules_count"] = rules_count
+        return out
+
+    def _current_params(self):
+        params = self._extract_params(self._base_config_dict())
+        try:
+            fcfg = self.call("filter", "config.get")
+        except protocol.ProtocolError:
+            st = self.call("filter", "state.status")
+            fcfg = {k: st[k] for k in self._FILTER_CFG_KEYS if k in st}
+            if "enabled" in st:
+                fcfg["conntrack_enabled"] = st["enabled"]
+            if "max_sessions" in st:
+                fcfg["state_table_size"] = st["max_sessions"]
+        for k in self._FILTER_CFG_KEYS:
+            if k in fcfg:
+                params[k] = fcfg[k]
+        for dst, keys in (("logd", self._LOGD_CFG_KEYS), ("integrityd", ("integrity_period_sec",))):
+            try:
+                res = self.call(dst, "config.get")
+                for k in keys:
+                    if k in res:
+                        params[k] = res[k]
+            except protocol.ProtocolError:
+                pass
+        params.update(self._mgmt_runtime)
+        params["rules_count"] = len(self.call("filter", "rule.get").get("rules", []))
+        return params
+
+    def _apply_params_to_subsystems(self, params):
+        f_pl = {k: params[k] for k in self._FILTER_CFG_KEYS if k in params}
+        if f_pl:
+            self.call("filter", "config.set", f_pl)
+        l_pl = {k: params[k] for k in self._LOGD_CFG_KEYS if k in params}
+        if l_pl:
+            try:
+                self.call("logd", "config.set", l_pl)
+            except protocol.ProtocolError:
+                pass
+        if "integrity_period_sec" in params:
+            try:
+                self.call("integrityd", "config.set", {"integrity_period_sec": params["integrity_period_sec"]})
+            except protocol.ProtocolError:
+                pass
+        for k in self._MGMT_CFG_KEYS:
+            if k in params:
+                self._mgmt_runtime[k] = params[k]
+
+    def _config_rows(self, params):
+        return Result(columns=[("name", "Параметр"), ("value", "Значение")],
+                      rows=[{"name": label, "value": params.get(k)} for k, label in self._CONFIG_LABELS])
+
+    def _config_show_current(self, cmd, sess, values, rules, ask):
+        return self._config_rows(self._current_params())
+
+    def _config_show_saved(self, cmd, sess, values, rules, ask):
+        cfg = self._read_json_opt(self.config_path)
+        pol = self._read_json_opt(self.policy_path)
+        if cfg is None and pol is None:
+            raise CommandError("M13")
+        rcnt = len((pol or {}).get("rules", []))
+        return self._config_rows(self._extract_params(cfg or self._base_config_dict(), rules_count=rcnt))
+
+    def _config_set(self, cmd, sess, values, rules, ask):
+        f_pl = {k: v for k, v in values.items() if k in self._FILTER_CFG_KEYS}
+        l_pl = {k: v for k, v in values.items() if k in self._LOGD_CFG_KEYS}
+        if f_pl:
+            self.call("filter", "config.set", f_pl)
+        if l_pl:
+            self.call("logd", "config.set", l_pl)
+        if "integrity_period_sec" in values:
+            self.call("integrityd", "config.set", {"integrity_period_sec": values["integrity_period_sec"]})
+        for k in self._MGMT_CFG_KEYS:
+            if k in values:
+                self._mgmt_runtime[k] = values[k]
+        self.event("E30", sess, cmd.name, **values)
+        return Result(code="M09")
+
+    @staticmethod
+    def _write_file_safe(path, raw_bytes, default_mode):
+        parent = os.path.dirname(os.path.abspath(path))
+        if os.access(parent, os.W_OK):
+            mode = (os.stat(path).st_mode & 0o777) if os.path.exists(path) else default_mode
+            tmp = "%s.tmp.%d" % (path, os.getpid())
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(raw_bytes)
+                os.chmod(tmp, mode)
+                os.replace(tmp, path)
+            except Exception:
+                if os.path.exists(tmp):
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+                raise
+        else:
+            # В рабочей системе каталог /etc/fw принадлежит root:fw-mgmt (0750), а файл — fw-cli
+            fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw_bytes)
+
+    def _config_save(self, cmd, sess, values, rules, ask):
+        params = self._current_params()
+        cfg = self._base_config_dict()
+        cfg.setdefault("conntrack", {})
+        for k in self._FILTER_CFG_KEYS:
+            cfg["conntrack"][k] = params[k]
+        cfg.setdefault("mgmt", {})
+        cfg["mgmt"]["ssh_port"] = params["ssh_port"]
+        cfg["mgmt"]["https_port"] = params["https_port"]
+        if isinstance(cfg.get("web"), dict):
+            cfg["web"]["https_port"] = params["https_port"]
+        cfg.setdefault("logd", {})
+        cfg["logd"]["packets_max_bytes"] = int(params["packets_log_max_mb"]) * 1024 * 1024
+        cfg["logd"]["events_max_bytes"] = int(params["events_log_max_mb"]) * 1024 * 1024
+        cfg.setdefault("integrityd", {})
+        cfg["integrityd"]["check_period_sec"] = params["integrity_period_sec"]
+
+        recs = self.call("filter", "rule.get").get("rules", [])
+        pol_rules = [validation.rule_to_filter(validation.rule_from_filter(r, self.ifaces), self.ifaces)
+                     for r in sorted(recs, key=lambda x: x["id"])]
+        pol = {"version": 1, "rules": pol_rules}
+
+        cfg_bytes = (json.dumps(cfg, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        pol_bytes = (json.dumps(pol, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+        orig_cfg = None
+        if os.path.exists(self.config_path):
+            with open(self.config_path, "rb") as fh:
+                orig_cfg = fh.read()
+        try:
+            self._write_file_safe(self.config_path, cfg_bytes, 0o660)
+            try:
+                self._write_file_safe(self.policy_path, pol_bytes, 0o640)
+            except OSError:
+                if orig_cfg is not None:
+                    self._write_file_safe(self.config_path, orig_cfg, 0o660)
+                raise
+        except OSError as e:
+            err = CommandError("M16", name="ФС")
+            err.message = "%s (%s)" % (err.message, e)
+            raise err
+
+        self.call("integrityd", "integrity.update_baseline", {})
+        self._mgmt_runtime.clear()
+        self.event("E31", sess, cmd.name)
+        return Result(code="M09")
+
+    def _config_apply(self, cmd, sess, values, rules, ask):
+        use_default = cmd.name == "config apply default"
+        cfg_src = self.default_config_path if use_default else self.config_path
+        pol_src = self.default_policy_path if use_default else self.policy_path
+        cfg_dict = self._read_json_opt(cfg_src)
+        pol_dict = self._read_json_opt(pol_src)
+        if not use_default and cfg_dict is None and pol_dict is None:
+            cfg_dict = self._read_json_opt(self.default_config_path)
+            pol_dict = self._read_json_opt(self.default_policy_path)
+        if cfg_dict is None and pol_dict is None:
+            raise CommandError("M13")
+
+        params = self._extract_params(cfg_dict or {})
+        self._apply_params_to_subsystems(params)
+        raw_rules = (pol_dict or {}).get("rules", [])
+        cli_rules = [self._without_hits(validation.rule_from_filter(r, self.ifaces))
+                     for r in sorted(raw_rules, key=lambda x: x["id"])]
+        self._replace(cli_rules)
+        self.event("E31", sess, cmd.name)
+        return Result(code="M09")
+
     # -- контроль состояний (ПС-1) ---------------------------------------------
 
     def _iface(self, i):
@@ -547,6 +834,110 @@ class Core:
         self._os(self.net.del_route, values["NET"])
         self.event("E33", sess, cmd.name, dst=values["NET"])
         return Result(code="M09")
+
+    # -- система, время, подсистемы, целостность (ТЗ 5.11, 6) ----------------
+
+    def _probe_subsystems(self, sess=None):
+        rows = []
+        auth_pl = {"session_id": sess.session_id} if sess else {}
+        for name, probe in (
+            ("filter", lambda: self.call("filter", "stats.get")),
+            ("logd", lambda: self.call("logd", "log.query.events", {"page": 1, "page_size": 1})),
+            ("authd", lambda: self.call("authd", "session.list", auth_pl)),
+            ("integrityd", lambda: self.call("integrityd", "integrity.status")),
+        ):
+            try:
+                res = probe()
+                detail = "-"
+                if name == "filter":
+                    detail = "правил: %s, сеансов: %s" % (res.get("active_rules", 0), res.get("active_sessions", 0))
+                elif name == "integrityd":
+                    detail = "режим: %s" % ("аварийный" if res.get("mode") != "normal" else "штатный")
+                rows.append({"name": name, "status": "работает", "detail": detail})
+            except protocol.ProtocolError as e:
+                rows.append({"name": name, "status": "недоступна", "detail": e.message})
+        rows.append({"name": "cli", "status": "работает", "detail": "текущий сеанс"})
+        return rows
+
+    def _subsystem_list(self, cmd, sess, values, rules, ask):
+        return Result(columns=[("name", "Подсистема"), ("status", "Состояние"), ("detail", "Сведения")],
+                      rows=self._probe_subsystems(sess))
+
+    def _subsystem_restart(self, cmd, sess, values, rules, ask):
+        name = values["NAME"]
+        self.event("E13", sess, cmd.name, subsystem=name)
+        self._os(self.net.restart_subsystem, name)
+        self.event("E12", sess, cmd.name, subsystem=name)
+        return Result(code="M09")
+
+    def _time_show(self, cmd, sess, values, rules, ask):
+        return Result(text="Системное время: %s" % self._os(self.net.get_time))
+
+    def _time_set(self, cmd, sess, values, rules, ask):
+        self._os(self.net.set_time, values["datetime"])
+        self.event("E33", sess, cmd.name, datetime=values["datetime"])
+        return Result(code="M09")
+
+    def _sys_info(self, cmd, sess, values, rules, ask):
+        m = self._os(self.net.sys_metrics)
+        mode_str = "аварийной поддержки" if self.emergency() else "штатный"
+        mem_str = "%s / %s МБ" % (m.get("memory_used_mb"), m.get("memory_mb")) if m.get("memory_mb") else "-"
+        up_str = "%s с" % m["uptime_sec"] if m.get("uptime_sec") is not None else "-"
+        subs = self._probe_subsystems(sess)
+        subs_str = ", ".join("%s:%s" % (s["name"], s["status"]) for s in subs)
+        try:
+            links_str = ", ".join("%s(%s/%s)" % (i["name"], i.get("state"), i.get("kind"))
+                                  for i in self._links()) or "-"
+        except CommandError:
+            links_str = "-"
+        lines = [
+            "Узел: %s | CPU: %s | Память: %s | Аптайм: %s" % (
+                m.get("hostname", "fw"), m.get("cpu", "-"), mem_str, up_str),
+            "Режим работы: %s" % mode_str,
+            "Интерфейсы: %s" % links_str,
+            "Подсистемы: %s" % subs_str,
+        ]
+        return Result(text="\n".join(lines))
+
+    def _sys_power(self, cmd, sess, values, rules, ask):
+        try:
+            self.call("logd", "log.flush", {})
+        except protocol.ProtocolError:
+            pass
+        code = "E11" if cmd.name == "sys reboot" else "E10"
+        self.event(code, sess, cmd.name)
+        self._os(self.net.reboot if cmd.name == "sys reboot" else self.net.shutdown)
+        return Result(code="M09", end_session=True)
+
+    @staticmethod
+    def _format_integrity(res):
+        mode = "штатный" if res.get("mode") == "normal" else "аварийной поддержки"
+        lines = ["Режим: %s" % mode]
+        if res.get("last_check_ts"):
+            lines.append("Последняя проверка: %s" % res["last_check_ts"])
+        if res.get("baseline_error"):
+            lines.append("Ошибка эталонов: %s" % res["baseline_error"])
+        files = res.get("files") or []
+        if files:
+            lines.append(formatter.table([("path", "Файл"), ("status", "Статус")], files))
+        errs = res.get("errors") or []
+        if errs:
+            lines.append(formatter.table([("path", "Файл"), ("reason", "Причина")], errs))
+        return Result(text="\n".join(lines))
+
+    def _integrity_status(self, cmd, sess, values, rules, ask):
+        return self._format_integrity(self.call("integrityd", "integrity.status"))
+
+    def _integrity_check(self, cmd, sess, values, rules, ask):
+        return self._format_integrity(self.call("integrityd", "integrity.check"))
+
+    def _integrity_restore(self, cmd, sess, values, rules, ask):
+        res = self.call("integrityd", "integrity.restore", {"file": values["file"]})
+        if res.get("mode") == "normal" and self.inbox.emergency:
+            self.inbox.emergency = False
+            self.inbox.notice = None
+        out = self._format_integrity(res)
+        return Result(code="M09", text="%s\n%s" % (formatter.message("M09"), out.text))
 
     def _whoami(self, cmd, sess, values, rules, ask):
         return Result(text="Идентификатор: %s\nРоль: %s\nИнтерфейс: %s\nIP-адрес: %s" % (

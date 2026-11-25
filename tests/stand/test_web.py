@@ -86,8 +86,21 @@ class WebTest(unittest.TestCase):
         with open(os.path.join(cls.dir, "config.json"), "w", encoding="utf-8") as f:
             json.dump({"ifaces": [{"name": "eth0", "is_mgmt": True}, {"name": "eth1"},
                                   {"name": "eth2"}]}, f)
+        def_dir = os.path.join(cls.dir, "default")
+        os.makedirs(def_dir, exist_ok=True)
+        with open(os.path.join(def_dir, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"ifaces": [{"name": "eth0", "is_mgmt": True}, {"name": "eth1"}, {"name": "eth2"}],
+                       "conntrack": {"tcp_syn_timeout_sec": 7, "tcp_est_timeout_sec": 3600,
+                                     "tcp_fin_timeout_sec": 30, "udp_timeout_no_reply": 15,
+                                     "udp_timeout_reply": 60, "icmp_timeout_sec": 5,
+                                     "state_table_size": 65536, "conntrack_enabled": True,
+                                     "arp_forwarding": False}}, f)
+        with open(os.path.join(def_dir, "policy.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "rules": [
+                {"id": 100, "active": True, "action": "drop", "log": False, "conntrack": False}
+            ]}, f)
         cls.servers = mock_core.start(cls.dir)
-        env = dict(os.environ, FW_RUN_DIR=cls.dir, FW_NET="stand")
+        env = dict(os.environ, FW_RUN_DIR=cls.dir, FW_NET="stand", FW_DEFAULT_DIR=def_dir)
         cls.listener = subprocess.Popen([PHP, os.path.join(WEB, "src", "listener.php"), cls.dir],
                                         stderr=subprocess.DEVNULL)
         port = _free_port()
@@ -239,6 +252,151 @@ class WebTest(unittest.TestCase):
             self.assertNotIn("<h2>Активные сеансы</h2>", page)
         finally:
             self.servers.update(mock_core.start(self.dir, ("authd",)))
+
+    def test_policy_crud_and_validation(self):
+        self.b.login()
+        page = self.b.get("?page=policy")
+        self.assertIn("accept", page)
+        self.assertIn("<td>80</td>", page)
+        # ошибка M06: accept без out
+        page = self.b.post("?page=policy", action="rule_add", id="10", **{"in": "eth0"},
+                           rule_action="accept", proto="tcp", dport="443")
+        self.assertIn("обязателен при action=accept", page)
+        # дубликат номера M07
+        page = self.b.post("?page=policy", action="rule_add", id="1", **{"in": "eth0"},
+                           rule_action="accept", out="eth1", proto="tcp", dport="443")
+        self.assertIn("уже существует", page)
+        # добавляем правило 20 (accept) и правило 10 (goto 20)
+        page = self.b.post("?page=policy", action="rule_add", id="20", **{"in": "eth0"},
+                           src="192.168.1.0/24", proto="tcp", dport="443", rule_action="accept",
+                           out="eth1", state="on", log="yes", comment="https-ok")
+        self.assertIn("Операция выполнена", page)
+        self.assertIn("https-ok", page)
+        page = self.b.post("?page=policy", action="rule_add", id="10", **{"in": "eth0"},
+                           rule_action="goto", to="20")
+        self.assertIn("Операция выполнена", page)
+        # выкл/вкл и редактирование правила 20
+        page = self.b.post("?page=policy", action="rule_disable", id="20")
+        self.assertIn("Операция выполнена", page)
+        page = self.b.post("?page=policy", action="rule_enable", id="20")
+        self.assertIn("Операция выполнена", page)
+        page = self.b.post("?page=policy", action="rule_edit", id="20", dport="8443", comment="tls-alt")
+        self.assertIn("Операция выполнена", page)
+        self.assertIn("8443", page)
+        self.assertIn("tls-alt", page)
+        # удаление 20, на которое ссылается goto 10 -> M11
+        page = self.b.post("?page=policy", action="rule_del", id="20")
+        self.assertIn("ссылается правило", page)
+        self.assertIn("Операция выполнена", self.b.post("?page=policy", action="rule_del", id="10"))
+        self.assertIn("Операция выполнена", self.b.post("?page=policy", action="rule_del", id="20"))
+        self.assertNotIn("tls-alt", self.b.page)
+
+    def test_logs_events_packets_and_clear(self):
+        self.b.login()
+        page = self.b.get("?page=logs&tab=events")
+        self.assertIn("E01", page)
+        page = self.b.get("?page=logs&tab=events&code=E20")
+        self.assertIn("E20", page)
+        self.assertNotIn("E03", page)
+        page = self.b.get("?page=logs&tab=packets")
+        self.assertIn("192.168.1.10:40000", page)
+        self.assertIn("Ethernet/IPv4/ICMP", page)
+        page = self.b.get("?page=logs&tab=packets&action=drop")
+        self.assertIn("Ethernet/IPv4/ICMP", page)
+        self.assertNotIn("192.168.1.10:40000", page)
+        page = self.b.post("?page=logs&tab=packets", action="packets_clear")
+        self.assertIn("Операция выполнена", page)
+        self.assertEqual(len(mock_core._state["packets"]), 0)
+
+    def test_config_tabs_set_save_and_apply(self):
+        cfg_path = os.path.join(self.dir, "config.json")
+        pol_path = os.path.join(self.dir, "policy.json")
+        with open(cfg_path, encoding="utf-8") as f:
+            orig_cfg = f.read()
+        try:
+            self.b.login()
+            page = self.b.get("?page=config&tab=current")
+            self.assertIn("tcp_syn_timeout_sec", page)
+            # FR-41a: config_set меняет в памяти, saved на диске ещё 5
+            page = self.b.post("?page=config&tab=current", action="config_set",
+                               tcp_syn_timeout_sec="12", integrity_period_sec="120",
+                               packets_log_max_mb="200", ssh_port="2222")
+            self.assertIn("Операция выполнена", page)
+            self.assertEqual(mock_core._state["filter_cfg"]["tcp_syn_timeout_sec"], 12)
+            self.assertEqual(mock_core._state["integrity_period_sec"], 120)
+            self.assertEqual(mock_core._state["logd_cfg"]["packets_log_max_mb"], 200)
+            saved_page = self.b.get("?page=config&tab=saved")
+            self.assertIn("<td>5</td>", saved_page)
+            # сохранение на диск
+            self.b.get("?page=config&tab=current")
+            page = self.b.post("?page=config&tab=current", action="config_save")
+            self.assertIn("Операция выполнена", page)
+            saved_page = self.b.get("?page=config&tab=saved")
+            self.assertIn("<td>12</td>", saved_page)
+            self.assertIn("<td>2222</td>", saved_page)
+            # применение конфигурации по умолчанию (из FW_DEFAULT_DIR -> syn=7, правило 100)
+            self.b.get("?page=config&tab=current")
+            page = self.b.post("?page=config&tab=current", action="config_apply_default")
+            self.assertIn("Операция выполнена", page)
+            self.assertEqual(mock_core._state["filter_cfg"]["tcp_syn_timeout_sec"], 7)
+            self.assertEqual([r["id"] for r in mock_core._state["rules"]], [100])
+            # применение сохранённой конфигурации (-> syn=12, правила 1, 2)
+            page = self.b.post("?page=config&tab=current", action="config_apply_saved")
+            self.assertIn("Операция выполнена", page)
+            self.assertEqual(mock_core._state["filter_cfg"]["tcp_syn_timeout_sec"], 12)
+            self.assertEqual([r["id"] for r in mock_core._state["rules"]], [1, 2])
+        finally:
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                f.write(orig_cfg)
+            if os.path.exists(pol_path):
+                os.unlink(pol_path)
+
+    def test_admins_user_crud_and_protected_admin(self):
+        self.b.login()
+        self.b.get("?page=admins")
+        page = self.b.post("?page=admins", action="user_add", id="op1", role="ro",
+                           password="password123", password2="password123")
+        self.assertIn("Операция выполнена", page)
+        self.assertIn("op1", page)
+        page = self.b.post("?page=admins", action="user_edit", id="op1", role="rw")
+        self.assertIn("Операция выполнена", page)
+        self.assertEqual(mock_core._state["users"]["op1"]["role"], "rw")
+        # защита встроенной учётной записи admin (M05)
+        page = self.b.post("?page=admins", action="user_del", id="admin")
+        self.assertIn("предустановленного администратора", page)
+        page = self.b.post("?page=admins", action="user_del", id="op1")
+        self.assertIn("Операция выполнена", page)
+        self.assertNotIn("op1", mock_core._state["users"])
+
+    def test_network_if_up_down(self):
+        self.b.login()
+        self.b.get("?page=network")
+        page = self.b.post("?page=network", action="if_down", name="eth1")
+        self.assertIn("Операция выполнена", page)
+        self.assertEqual(mock_core._state["net"]["links"]["eth1"]["state"], "down")
+        page = self.b.post("?page=network", action="if_up", name="eth1")
+        self.assertIn("Операция выполнена", page)
+        self.assertEqual(mock_core._state["net"]["links"]["eth1"]["state"], "up")
+
+    def test_system_metrics_time_restart_and_emergency_integrity(self):
+        self.b.login()
+        page = self.b.get("?page=system")
+        self.assertIn("fw-stand", page)
+        self.assertIn("256 / 2048 МБ", page)
+        page = self.b.post("?page=system", action="time_set", datetime="2026-11-25 12:34:56")
+        self.assertIn("Операция выполнена", page)
+        self.assertEqual(mock_core._state["custom_time"], "2026-11-25 12:34:56")
+        page = self.b.post("?page=system", action="subsystem_restart", name="filter")
+        self.assertIn("Операция выполнена", page)
+        self.assertIn("filter", mock_core._state["restarted"])
+        # в аварийном режиме: time_set и subsystem_restart -> M10, integrity_check/restore -> работают
+        mock_core.set_broken("/etc/fw/config.json")
+        self.assertTrue(_wait(lambda: "Аварийная поддержка" in self.b.get("?page=system")))
+        self.assertIn("недопустимая операция", self.b.post("?page=system", action="time_set", datetime="2026-11-25 12:00:00"))
+        self.assertIn("недопустимая операция", self.b.post("?page=system", action="subsystem_restart", name="filter"))
+        self.assertIn("Операция выполнена", self.b.post("?page=system", action="integrity_check"))
+        self.assertIn("Операция выполнена", self.b.post("?page=system", action="integrity_restore", file="all"))
+        self.assertTrue(_wait(lambda: "Штатный" in self.b.get("?page=system")))
 
 
 if __name__ == "__main__":
