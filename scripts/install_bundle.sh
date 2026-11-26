@@ -83,6 +83,7 @@ mkdir -p /var/lib/fw-cli && chown fw-cli:fw-cli /var/lib/fw-cli && chmod 0750 /v
 # 3. Остановка прежних служб при повторной установке
 echo "[3/7] Копирование файлов ПО МЭ в систему..."
 systemctl stop fw-filter.service fw-integrityd.service fw-authd.service fw-web-listener.service fw-logd.service 2>/dev/null || true
+rm -rf /run/fw
 
 cp -a "$ROOTFS/usr/lib/fw" /usr/lib/
 mkdir -p /usr/share/fw
@@ -90,6 +91,9 @@ rm -rf /usr/share/fw/web
 cp -a "$ROOTFS/usr/share/fw/web" /usr/share/fw/web
 cp -a "$ROOTFS/etc/fw" /etc/
 cp -a "$ROOTFS/etc/systemd/system/fw-"*.service /etc/systemd/system/
+if [ -f "$ROOTFS/etc/tmpfiles.d/fw.conf" ]; then
+    cp -a "$ROOTFS/etc/tmpfiles.d/fw.conf" /etc/tmpfiles.d/fw.conf
+fi
 mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
 cp -a "$ROOTFS/etc/nginx/sites-available/fw-web.conf" /etc/nginx/sites-available/fw-web.conf
 ln -sfn /etc/nginx/sites-available/fw-web.conf /etc/nginx/sites-enabled/fw-web.conf
@@ -139,6 +143,10 @@ find /var/lib/fw/backup -type f -exec chmod 0600 {} +
 setfacl -m u:fw-integrityd:rwx,u:fw-logd:rwx /var/lib/fw
 
 chown root:root /etc/systemd/system/fw-*.service && chmod 0644 /etc/systemd/system/fw-*.service
+if [ -f /etc/tmpfiles.d/fw.conf ]; then
+    chown root:root /etc/tmpfiles.d/fw.conf && chmod 0644 /etc/tmpfiles.d/fw.conf
+    systemd-tmpfiles --create /etc/tmpfiles.d/fw.conf
+fi
 chown root:root /etc/nginx/sites-available/fw-web.conf && chmod 0644 /etc/nginx/sites-available/fw-web.conf
 chown root:root /etc/ssh/sshd_config.d/fw-cli.conf && chmod 0644 /etc/ssh/sshd_config.d/fw-cli.conf
 chown root:root /etc/sudoers.d/fw && chmod 0440 /etc/sudoers.d/fw
@@ -178,7 +186,9 @@ FPM
 done
 
 # Права чтения для fw-integrityd на все контролируемые файлы из config.json
+# и право прохода (x) в /etc/sudoers.d (0750 root:root на Debian)
 echo "[5/7] Выдача ACL чтения (setfacl) для fw-integrityd..."
+setfacl -m u:fw-integrityd:x /etc/sudoers.d
 python3 - <<'PY'
 import json
 import subprocess
@@ -190,6 +200,7 @@ for p in files:
     subprocess.run(["setfacl", "-m", "u:fw-integrityd:r", p], check=True)
 print(f"      ACL установлен для {len(files)} файлов")
 PY
+visudo -c -f /etc/sudoers.d/fw
 
 # 6. Настройка SSH-доступа в fw-cli и системной сети L2-моста
 echo "[6/7] Настройка SSH для fw-cli и sysctl (net.ipv4.ip_forward=0)..."

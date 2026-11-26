@@ -7,9 +7,6 @@ Wants=fw-logd.service
 [Service]
 User=fw-web
 Group=fw-mgmt
-RuntimeDirectory=fw
-RuntimeDirectoryMode=2770
-RuntimeDirectoryPreserve=yes
 Environment=FW_RUN_DIR=/run/fw
 Environment=FW_COMMON_DIR=/usr/lib/fw/common
 ExecStart=/usr/bin/php /usr/share/fw/web/src/listener.php /run/fw

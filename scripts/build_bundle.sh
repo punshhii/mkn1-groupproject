@@ -79,6 +79,7 @@ mkdir -p \
     "$ROOTFS/usr/share/fw/web/src" \
     "$ROOTFS/etc/fw/default" \
     "$ROOTFS/etc/systemd/system" \
+    "$ROOTFS/etc/tmpfiles.d" \
     "$ROOTFS/etc/sudoers.d" \
     "$ROOTFS/etc/ssh/sshd_config.d" \
     "$ROOTFS/etc/nginx/sites-available" \
@@ -114,6 +115,7 @@ cp "$REPO/etc/systemd/fw-integrityd.service" \
    "$REPO/etc/systemd/fw-filter.service" \
    "$REPO/etc/systemd/fw-web-listener.service" \
    "$ROOTFS/etc/systemd/system/"
+cp "$REPO/etc/tmpfiles.d/fw.conf" "$ROOTFS/etc/tmpfiles.d/fw.conf"
 cp "$REPO/etc/nginx/fw-web.conf" "$ROOTFS/etc/nginx/sites-available/fw-web.conf"
 cp "$REPO/etc/sudoers.d/fw"      "$ROOTFS/etc/sudoers.d/fw"
 cp "$REPO/etc/ssh/fw-cli.conf"   "$ROOTFS/etc/ssh/sshd_config.d/fw-cli.conf"

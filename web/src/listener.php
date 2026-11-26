@@ -81,9 +81,13 @@ function fw_listener_run(string $runDir): int
         return 1;
     }
     chmod($path, 0660);
-    if (!is_file(FwInbox::statePath($runDir))) {
-        FwInbox::save($runDir, FwInbox::initial());
-    }
+    // При новом запуске приёмника сбрасываем прежний флаг emergency (оставляя terminated):
+    // актуальный режим далее задаст ПС-6 (integrity.status или emergency.enter).
+    FwInbox::update($runDir, function (array $s): array {
+        $s['emergency'] = null;
+        $s['notice'] = null;
+        return [$s, null];
+    });
     $stop = false;
     if (function_exists('pcntl_async_signals')) {
         pcntl_async_signals(true);

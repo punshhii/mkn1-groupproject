@@ -6,9 +6,6 @@ Wants=fw-logd.service
 [Service]
 User=fw-authd
 Group=fw-mgmt
-RuntimeDirectory=fw
-RuntimeDirectoryMode=2770
-RuntimeDirectoryPreserve=yes
 Environment=PYTHONPATH=/usr/lib/fw/common:/usr/lib/fw/authd
 Environment=FW_CONFIG=/etc/fw/config.json
 Environment=FW_RUN_DIR=/run/fw

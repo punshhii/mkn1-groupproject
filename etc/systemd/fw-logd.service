@@ -5,9 +5,6 @@ After=network.target
 [Service]
 User=fw-logd
 Group=fw-mgmt
-RuntimeDirectory=fw
-RuntimeDirectoryMode=2770
-RuntimeDirectoryPreserve=yes
 Environment=PYTHONPATH=/usr/lib/fw/common:/usr/lib/fw/logd
 Environment=FW_CONFIG=/etc/fw/config.json
 Environment=FW_RUN_DIR=/run/fw
