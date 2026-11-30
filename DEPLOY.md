@@ -1,33 +1,37 @@
-# Развёртывание и проверка ПО МЭ на стенде (Debian 13 x86_64, 2 ВМ OpenStack)
+# Развёртывание и проверка ПО МЭ на стенде (Debian 13 x86_64, 2 ВМ OpenStack + VXLAN)
 
-Настоящее руководство описывает чистую выкладку и проверку ПО межсетевого экрана (ПО МЭ) на стенде из **двух виртуальных машин на Debian 13 x86_64** в OpenStack (совместимо и с Debian 12 x86_64).
+Настоящее руководство описывает чистую выкладку и проверку ПО межсетевого экрана (ПО МЭ) на стенде из **двух виртуальных машин на Debian 13 x86_64** в OpenStack (совместимо и с Debian 12 x86_64) с использованием L2-туннелей **VXLAN** поверх штатных интерфейсов `ens4`–`ens8` (для прозрачного обхода облачного `Port Security`).
 
-Чтобы не путаться, перед каждым шагом указано, **на какой именно машине** его выполнять:
-- **`[Ваш ПК]`** — ваш локальный компьютер (SSH, браузер, туннель).
-- **`[Межсетевой экран]`** — ВМ №1 (например, `seccourse1-1`: `ssh -i ~/.ssh/<key> debian@<IP_МЭ>`), на которую ставится ПО МЭ.
-- **`[Нагрузочный компьютер]`** — ВМ №2 (например, `seccourse1-2`: `ssh -i ~/.ssh/<key> debian@<IP_НАГРУЗКИ>`), с которой подаётся и принимается трафик.
-- **`[Консоль fw-cli]`** — консоль администратора МЭ (`fw> ...`), открывается с **`[Вашего ПК]`** командой `ssh -i ~/.ssh/<key> fw-cli@<IP_МЭ>`.
+Перед каждым шагом указано, **на какой именно машине** его выполнять:
+- **`[Ваш ПК]`** — ваш локальный компьютер (SSH, браузер, SSH-туннель).
+- **`[Межсетевой экран]`** — ВМ №1 (`seccourse1-1`: `ssh -i ~/.ssh/<key> debian@<IP_МЭ>`), на которой работает ПО МЭ.
+- **`[Нагрузочный компьютер]`** — ВМ №2 (`seccourse1-2`: `ssh -i ~/.ssh/<key> debian@<IP_НАГРУЗКИ>`), с которой подаётся и принимается трафик.
+- **`[Консоль fw-cli]`** — оболочка управления МЭ (`fw> ...`), открывается с **`[Вашего ПК]`** командой `ssh -i ~/.ssh/<key> fw-cli@<IP_МЭ>`.
 
 ---
 
 ## 0. Откат предыдущих действий (если нужно начать с нуля)
 
-Выполняйте эти команды только если ранее уже запускали шаги из старой инструкции или предыдущую установку. **Управляющий порт `ens3` и SSH при откате не затрагиваются.**
+Выполняйте эти команды, только если на стенде осталась старая установка или прежние сетевые настройки. **Управляющий порт `ens3` и SSH при откате не затрагиваются.**
 
 ### 0.1. Откат на `[Нагрузочном компьютере]` (`seccourse1-2`)
-**Где выполнять: `[Нагрузочный компьютер]`** (удалит созданные `ns1`–`ns5` и вернёт порты в исходное состояние через Netplan):
+**Где выполнять: `[Нагрузочный компьютер]`** (удалит `ns1`–`ns5`, `vx4`–`vx8` и восстановит исходные IP на `ens4`–`ens8` через Netplan):
 
 ```bash
 # На [Нагрузочном компьютере]:
 for i in 1 2 3 4 5; do
   sudo ip netns del "ns$i" 2>/dev/null || true
 done
+for vx in vx4 vx5 vx6 vx7 vx8; do
+  sudo ip link del "$vx" 2>/dev/null || true
+done
 sudo netplan apply
+sleep 2
 ip -br addr
 ```
 
 ### 0.2. Полный откат на `[Межсетевом экране]` (`seccourse1-1`)
-**Где выполнять: `[Межсетевой экран]`** (остановит и удалит службы, конфиги, пользователей ПО МЭ, каталог репозитория и вернёт штатный Netplan):
+**Где выполнять: `[Межсетевом экране]`** (остановит и удалит службы, конфиги, пользователей ПО МЭ, `vx4`–`vx8` и вернёт исходный Netplan с родными IP на `ens4`–`ens8`):
 
 ```bash
 # На [Межсетевом экране]:
@@ -57,47 +61,55 @@ for u in fw-filter fw-logd fw-authd fw-integrityd fw-web fw-cli; do
 done
 sudo groupdel fw-mgmt 2>/dev/null || true
 
-# 5. Вернуть исходный Netplan на ens4..ens8 и удалить временные/сборочные файлы
+# 5. Удалить VXLAN-интерфейсы, убрать старый override Netplan (если был) и вернуть родные IP
+for vx in vx4 vx5 vx6 vx7 vx8; do
+  sudo ip link del "$vx" 2>/dev/null || true
+done
 sudo rm -f /etc/netplan/60-fw-l2.yaml
 for ifc in ens4 ens5 ens6 ens7 ens8; do
   sudo ip link set dev "$ifc" promisc off 2>/dev/null || true
 done
 sudo netplan apply
+sleep 2
 rm -rf ~/mkn1-groupproject /tmp/fw-install /tmp/admin_pass.txt
 ip -br addr
 ```
 
 ---
 
-## 1. Сетевая схема стенда
+## 1. Сетевая схема стенда (OpenStack + VXLAN)
 
-Обе ВМ подключены по `ens3` к сети управления (SSH) и соединены между собой пятью L2-портами `ens4`–`ens8`:
+Обе ВМ подключены к сети управления по `ens3` и имеют 5 изолированных L2-портов OpenStack `ens4`–`ens8`:
 
 ```text
   [Ваш ПК]
      │
-     ├──► [Межсетевой экран]  ens3 (управление: SSH, Web HTTPS :8443, НЕ фильтруется)
-     │       │  ens4 ◄──────────────────────────────────────► ens4 (ns1: 10.10.0.1/24)
-     │       │  ens5 ◄──────────────────────────────────────► ens5 (ns2: 10.10.0.2/24)
-     │       │  ens6 ◄────[L2-мост fw-filter, без IP]───────► ens6 (ns3: 10.10.0.3/24)
-     │       │  ens7 ◄──────────────────────────────────────► ens7 (ns4: 10.10.0.4/24)
-     │       │  ens8 ◄──────────────────────────────────────► ens8 (ns5: 10.10.0.5/24)
-     │       └──────────────────────────────────────────────────── [Нагрузочный компьютер]
+     ├──► [Межсетевой экран] ens3 (управление: SSH, Web HTTPS :8443, НЕ фильтруется)
+     │       │
+     │       │  ens4..ens8 (родные IP 192.168.{4,6,7,5,8}.x — транспорт UDP/4789 для VXLAN)
+     │       │
+     │       ├── vx4 (VNI 4, без IP) ◄════[VXLAN/ens4]════► vx4 (ns1: 10.10.0.1/24)
+     │       ├── vx5 (VNI 5, без IP) ◄════[VXLAN/ens5]════► vx5 (ns2: 10.10.0.2/24)
+     │       ├── vx6 (VNI 6, без IP) ◄════[VXLAN/ens6]════► vx6 (ns3: 10.10.0.3/24)
+     │       ├── vx7 (VNI 7, без IP) ◄════[VXLAN/ens7]════► vx7 (ns4: 10.10.0.4/24)
+     │       ├── vx8 (VNI 8, без IP) ◄════[VXLAN/ens8]════► vx8 (ns5: 10.10.0.5/24)
+     │       └────[L2-мост fw-filter поверх vx4..vx8]────────────── [Нагрузочный компьютер]
      │
      └──► [Нагрузочный компьютер] ens3 (управление: SSH)
 ```
 
-> В ПО МЭ лимит интерфейсов `MAX_INTERFACES = 6` (`common/types.h`) — это 1 управляющий (`ens3`) и 5 фильтрующих (`ens4`–`ens8`) интерфейсов.
+> **Зачем нужен VXLAN:** в OpenStack на `ens4`–`ens8` включён `Port Security`, который сбрасывает кадры с чужими MAC/IP при прямой L2-пересылке через мост. С VXLAN наружу по `ens4`–`ens8` ходят только штатные UDP-пакеты (порт `4789`) между родными адресами портов, а внутри `vx4`–`vx8` работает прозрачный L2-мост `fw-filter` без правок кода ПО МЭ. Лимит интерфейсов `MAX_INTERFACES = 6` (`common/types.h`) как раз вмещает `ens3` + `vx4`–`vx8`.
 
-### 1.1. Как работают порты на `[Межсетевом экране]` и требования к OpenStack / гипервизору
+### Адреса портов стенда (из `ip -br addr` на `seccourse1-1` / `seccourse1-2`)
+*(Если ВМ будут пересозданы, проверьте реальные адреса на `ens4`–`ens8` командой `ip -br addr` и подставьте их в команды шага 3.)*
 
-1. **Управляющий порт (`ens3`, `is_mgmt: true`):**
-   - Имеет IP-адрес для SSH и Web (`:8443`), управляется `/etc/netplan/50-cloud-init.yaml`.
-   - ПО МЭ не захватывает `ens3` через `AF_PACKET` (`filter/src/io.c`), а `fw-ifprep` его не трогает — ваш SSH-сеанс не оборвётся.
-2. **Фильтрующие порты (`ens4`–`ens8`, `is_mgmt: false`):**
-   - По умолчанию `cloud-init` / `systemd-networkd` на ВМ раздаёт им адреса по DHCP, поэтому на этапе подготовки на `[Межсетевом экране]` мы отключаем DHCP для `ens4`–`ens8` через `/etc/netplan/60-fw-l2.yaml` (не затрагивая `ens3`).
-   - В OpenStack / гипервизоре на портах `ens4`–`ens8` должен быть отключён `Port Security` / разрешён `Promiscuous Mode`, чтобы кадры с чужими MAC/IP проходили через `[Межсетевой экран]`.
-   - Установщик отключает маршрутизацию ядра (`net.ipv4.ip_forward = 0`), а `fw-ifprep` при старте `fw-filter` отключает offload и включает `UP + PROMISC`.
+| Интерфейс | VNI | Туннель | IP на `[Межсетевом экране]` (`seccourse1-1`) | IP на `[Нагрузочном компьютере]` (`seccourse1-2`) | Адрес внутри `ns` |
+|---|---|---|---|---|---|
+| `ens4` | `4` | `vx4` | `192.168.4.199` | `192.168.4.90` | `ns1`: `10.10.0.1/24` |
+| `ens5` | `5` | `vx5` | `192.168.6.80` | `192.168.6.22` | `ns2`: `10.10.0.2/24` |
+| `ens6` | `6` | `vx6` | `192.168.7.33` | `192.168.7.17` | `ns3`: `10.10.0.3/24` |
+| `ens7` | `7` | `vx7` | `192.168.5.193` | `192.168.5.141` | `ns4`: `10.10.0.4/24` |
+| `ens8` | `8` | `vx8` | `192.168.8.48` | `192.168.8.27` | `ns5`: `10.10.0.5/24` |
 
 ---
 
@@ -110,7 +122,6 @@ ip -br addr
 # На [Межсетевом экране]:
 sudo apt-get update && sudo apt-get install -y git build-essential make gcc python3 php-cli
 ```
-*(Если на момент сборки `php-cli` не ставить, тесты Python/C пройдут, а PHP-тесты нужно запускать после `install.sh` — сам `install.sh` поставит PHP автоматически.)*
 
 ### Пакеты, нужные для работы ПО МЭ на `[Межсетевом экране]`
 При обычной установке `sudo ./install.sh` ставятся **автоматически**. В закрытом контуре (`sudo ./install.sh --no-apt`) должны стоять заранее:
@@ -126,68 +137,36 @@ sudo apt-get update && sudo apt-get install -y iproute2 curl netcat-openbsd hpin
 
 ---
 
-## 3. Подготовка сети на обеих ВМ
+## 3. Настройка VXLAN-каналов (`vx4`–`vx8`) и `ns1`–`ns5`
 
-### Шаг 3.1. Отключить DHCP на `ens4`–`ens8` на `[Межсетевом экране]`
-**Где выполнять: `[Межсетевой экран]`** (под `debian` с `sudo`).
+> На **обеих** ВМ физические порты `ens4`–`ens8` должны оставаться в корневом пространстве имён со своими **родными OpenStack-адресами** (файл `/etc/netplan/60-fw-l2.yaml` создавать не нужно). Внутрь `ns1`–`ns5` и в конфигурацию МЭ передаются именно интерфейсы `vx4`–`vx8`.
 
-Создаём дополнительный файл `/etc/netplan/60-fw-l2.yaml` поверх `/etc/netplan/50-cloud-init.yaml`. Он отключает DHCP/IPv6/link-local только на `ens4`–`ens8` и **не трогает управляющий `ens3`**:
+### Шаг 3.1. Настройка `vx4`–`vx8` в `ns1`–`ns5` на `[Нагрузочном компьютере]`
+**Где выполнять: `[Нагрузочный компьютер]`** (`seccourse1-2`, под `debian` с `sudo`).
 
 ```bash
-# На [Межсетевом экране]:
-sudo tee /etc/netplan/60-fw-l2.yaml >/dev/null <<'EOF'
-network:
-  version: 2
-  ethernets:
-    ens4:
-      dhcp4: false
-      dhcp6: false
-      accept-ra: false
-      link-local: []
-    ens5:
-      dhcp4: false
-      dhcp6: false
-      accept-ra: false
-      link-local: []
-    ens6:
-      dhcp4: false
-      dhcp6: false
-      accept-ra: false
-      link-local: []
-    ens7:
-      dhcp4: false
-      dhcp6: false
-      accept-ra: false
-      link-local: []
-    ens8:
-      dhcp4: false
-      dhcp6: false
-      accept-ra: false
-      link-local: []
-EOF
-sudo chmod 0600 /etc/netplan/60-fw-l2.yaml
-sudo netplan generate && sudo netplan apply
+# На [Нагрузочном компьютере]: сначала убедитесь, что у ens4..ens8 есть родные IP 192.168.x.x
 ip -br addr
-```
-**Ожидаемо:** `ens3` сохранил свой IP (SSH работает), на `ens4`–`ens8` IP-адресов нет.
 
-### Шаг 3.2. Перенести `ens4`–`ens8` в `ns1`–`ns5` на `[Нагрузочном компьютере]`
-**Где выполнять: `[Нагрузочный компьютер]`** (под `debian` с `sudo`).
+setup_vx_load() {
+  local ns="$1" vx="$2" vni="$3" dev="$4" lip="$5" rip="$6" ip="$7"
+  sudo ip netns del "$ns" 2>/dev/null || true
+  sudo ip link del "$vx" 2>/dev/null || true
+  sudo ip link add "$vx" type vxlan id "$vni" dev "$dev" \
+    local "$lip" remote "$rip" dstport 4789
+  sudo ip link set "$vx" mtu 1390
+  sudo ip netns add "$ns"
+  sudo ip link set "$vx" netns "$ns"
+  sudo ip -n "$ns" link set lo up
+  sudo ip -n "$ns" link set "$vx" up
+  sudo ip -n "$ns" addr add "$ip" dev "$vx"
+}
 
-Так как порты `ens4`–`ens8` на `[Нагрузочном компьютере]` находятся в одной ОС, без изоляции ядро Linux замкнёт трафик между ними локально через `lo`, минуя `[Межсетевой экран]`. Переносим их в отдельные пространства имён `ns1`–`ns5`, сбрасывая старые DHCP-адреса (управляющий `ens3` не трогаем):
-
-```bash
-# На [Нагрузочном компьютере]:
-n=1
-for ifc in ens4 ens5 ens6 ens7 ens8; do
-  sudo ip netns add "ns$n"
-  sudo ip addr flush dev "$ifc"
-  sudo ip link set "$ifc" netns "ns$n"
-  sudo ip -n "ns$n" link set lo up
-  sudo ip -n "ns$n" link set "$ifc" up
-  sudo ip -n "ns$n" addr add "10.10.0.$n/24" dev "$ifc"
-  n=$((n + 1))
-done
+setup_vx_load ns1 vx4 4 ens4 192.168.4.90  192.168.4.199 10.10.0.1/24
+setup_vx_load ns2 vx5 5 ens5 192.168.6.22  192.168.6.80  10.10.0.2/24
+setup_vx_load ns3 vx6 6 ens6 192.168.7.17  192.168.7.33  10.10.0.3/24
+setup_vx_load ns4 vx7 7 ens7 192.168.5.141 192.168.5.193 10.10.0.4/24
+setup_vx_load ns5 vx8 8 ens8 192.168.8.27  192.168.8.48  10.10.0.5/24
 
 # Проверка на [Нагрузочном компьютере]:
 sudo ip netns list
@@ -195,18 +174,42 @@ sudo ip -n ns1 -br addr
 sudo ip -n ns2 -br addr
 ```
 
+### Шаг 3.2. Поднятие `vx4`–`vx8` (без IP!) на `[Межсетевом экране]`
+**Где выполнять: `[Межсетевой экран]`** (`seccourse1-1`, под `debian` с `sudo`).
+
+```bash
+# На [Межсетевом экране]: убедитесь, что у ens4..ens8 есть родные IP 192.168.x.x
+ip -br addr
+
+setup_vx_fw() {
+  local vx="$1" vni="$2" dev="$3" lip="$4" rip="$5"
+  sudo ip link del "$vx" 2>/dev/null || true
+  sudo ip link add "$vx" type vxlan id "$vni" dev "$dev" \
+    local "$lip" remote "$rip" dstport 4789
+  sudo ip link set "$vx" mtu 1390 up promisc on
+}
+
+setup_vx_fw vx4 4 ens4 192.168.4.199 192.168.4.90
+setup_vx_fw vx5 5 ens5 192.168.6.80  192.168.6.22
+setup_vx_fw vx6 6 ens6 192.168.7.33  192.168.7.17
+setup_vx_fw vx7 7 ens7 192.168.5.193 192.168.5.141
+setup_vx_fw vx8 8 ens8 192.168.8.48  192.168.8.27
+
+# Проверка на [Межсетевом экране]: vx4..vx8 в статусе UP/PROMISC без IP
+ip -br addr
+```
+
+*(Важно: интерфейсы `vx4`–`vx8` и `ns1`–`ns5`, созданные через `ip link` / `ip netns`, живут до перезагрузки ВМ. После перезагрузки ВМ перед `systemctl restart fw-filter` повторите шаги 3.1 и 3.2.)*
+
 ---
 
 ## 4. Сборка и установка ПО МЭ на `[Межсетевом экране]`
 
 ### Шаг 4.1. Сборка установочного архива (FR-50)
-**Где выполнять: `[Межсетевой экран]`** (под `debian`).
+**Где выполнять: `[Межсетевой экран]`** (под `debian`, после шага 3.2).
 
 ```bash
 # На [Межсетевом экране]:
-# 0. Проверьте имена интерфейсов (ожидаются ens3 и ens4..ens8)
-ip -br link
-
 # 1. Склонируйте актуальный репозиторий (ветка main) и прогоните тесты
 cd ~
 git clone https://github.com/punshhii/mkn1-groupproject.git
@@ -226,10 +229,10 @@ StrongPass#2026!
 EOF
 chmod 0600 /tmp/admin_pass.txt
 
-# 3. Соберите установочный архив (ens3 = управление, ens4..ens8 = фильтрация)
+# 3. Соберите установочный архив (ens3 = управление, vx4..vx8 = фильтрация)
 ./scripts/build_bundle.sh \
     --mgmt ens3 \
-    --ifaces ens4,ens5,ens6,ens7,ens8 \
+    --ifaces vx4,vx5,vx6,vx7,vx8 \
     --admin-pass-file /tmp/admin_pass.txt \
     --output dist/fw-bundle.tar.gz
 
@@ -244,7 +247,7 @@ shred -u /tmp/admin_pass.txt 2>/dev/null || rm -f /tmp/admin_pass.txt
 - `logd/fw_logd/*.py`, `cli/fw_cli/*.py`, `authd/fw_authd/*.py`, `integrityd/fw_integrityd/*.py` → `/usr/lib/fw/{logd,cli,authd,integrityd}/`
 - `web/public/index.php`, `web/src/*.php` → `/usr/share/fw/web/{public,src}/`
 - `etc/default/{config,policy}.json` → `/etc/fw/default/` (плюс рабочие `/etc/fw/config.json`, `/etc/fw/policy.json`)
-- `etc/systemd/fw-{logd,authd,web-listener,integrityd,filter}.service` → `/etc/systemd/system/` *(файлы `etc/systemd/fw-cli.service` и `etc/systemd/fw-web.service` в репозитории не используются — вместо них работают `fw-cli.conf` по SSH и пул `php*-fpm`)*
+- `etc/systemd/fw-{logd,authd,web-listener,integrityd,filter}.service` → `/etc/systemd/system/` *(файлы `etc/systemd/fw-cli.service` и `etc/systemd/fw-web.service` не используются — вместо них работают `fw-cli.conf` по SSH и пул `php*-fpm`)*
 - `etc/tmpfiles.d/fw.conf` → `/etc/tmpfiles.d/fw.conf` (создаёт `/run/fw` `2770 root:fw-mgmt`)
 - `etc/nginx/fw-web.conf` → `/etc/nginx/sites-available/fw-web.conf` (и симлинк в `/etc/nginx/sites-enabled/`)
 - `etc/ssh/fw-cli.conf` → `/etc/ssh/sshd_config.d/fw-cli.conf`
@@ -272,16 +275,16 @@ sudo ./install.sh
 # На [Межсетевом экране]:
 cd ~ && rm -rf /tmp/fw-install
 sudo systemctl status fw-logd fw-authd fw-web-listener fw-integrityd fw-filter 'php*-fpm' nginx --no-pager
-ls -la /run/fw/
+sudo ls -la /run/fw/
 ip -br addr
 ```
 
 Ожидаемый результат:
 - Все 5 служб `fw-*`, `php*-fpm` и `nginx` в статусе `active (running)`;
-- В `/run/fw/` лежат 6 сокетов с группой `fw-mgmt` и правами `srw-rw----` (`0660`): `filter.sock`, `logd.sock`, `logd-packets.sock`, `authd.sock`, `integrityd.sock`, `web.sock`;
-- На `ens3` сохранён IP управления; `ens4`–`ens8` в статусе `UP` и `PROMISC` без IP-адресов.
+- В `/run/fw/` лежат 6 сокетов (`0660`, группа `fw-mgmt`) со своими владельцами, а `web.state.json` / `web.state.lock` принадлежат **`fw-web:fw-mgmt`**;
+- На `ens3` и `ens4`–`ens8` сохранены IP управления и транспорта VXLAN; `vx4`–`vx8` в статусе `UP` и `PROMISC` без IP-адресов.
 
-> Примечание: в `/etc/ssh/sshd_config.d/fw-cli.conf` прописано `ForceCommand /usr/lib/fw/bin/fw-cli`, `PermitTTY yes`, `AllowTcpForwarding no`, `X11Forwarding no`. Если на облачном образе в `/etc/ssh/sshd_config` задан список `AllowUsers ...`, добавьте туда `fw-cli` и выполните `sudo systemctl reload ssh`.
+> Примечание: если на облачном образе в `/etc/ssh/sshd_config` задан `AllowUsers ...`, добавьте туда `fw-cli` и выполните `sudo systemctl reload ssh`.
 
 ---
 
@@ -291,35 +294,35 @@ ip -br addr
 **Где выполнять: `[Ваш ПК]`** (открывает **`[Консоль fw-cli]`**).
 
 ```bash
-# На [Вашем ПК] (используется тот же ключ, что и для debian):
+# На [Вашем ПК] (тот же ключ, что и для debian):
 ssh -i ~/.ssh/<key> fw-cli@<IP_МЭ>
 ```
-Откроется приглашение ПО МЭ: `Логин: admin`, пароль из шага 4.1 (`StrongPass#2026!`). Обычный системный вход `ssh -i ~/.ssh/<key> debian@<IP_МЭ>` остаётся отдельным.
+Откроется приглашение ПО МЭ: `Логин: admin`, пароль из шага 4.1 (`StrongPass#2026!`).
 
 ### Вариант Б: Web-интерфейс (PHP + HTTPS :8443)
-**Где выполнять: `[Ваш ПК]`** (браузер).
+**Где выполнять: `[Ваш ПК]`** (туннель + браузер).
 
-- Либо откройте напрямую: `https://<IP_МЭ>:8443/`
-- Либо (если облачный файрвол пропускает к `[Межсетевому экране]` только порт 22 SSH) поднимите SSH-туннель на **`[Вашем ПК]`**:
+- Если порт `8443` открыт снаружи — `https://<IP_МЭ>:8443/`.
+- Через SSH-туннель (если открыт только порт 22):
   ```bash
-  # На [Вашем ПК]:
+  # На [Вашем ПК] (оставьте окно открытым — это штатное поведение флага -N):
   ssh -i ~/.ssh/<key> -N -L 8443:127.0.0.1:8443 debian@<IP_МЭ>
   ```
-  и откройте в браузере на `[Вашем ПК]`: `https://127.0.0.1:8443/`.
+  и пока окно открыто, зайдите в браузере на `[Вашем ПК]` по адресу **`https://127.0.0.1:8443/`**.
 - Примите самоподписанный сертификат и войдите под `admin` (доступны все 8 разделов ТЗ: **Состояние**, **Политика доступа**, **Контроль состояний**, **Журналы**, **Конфигурация**, **Администраторы**, **Сеть**, **Система**).
 
 ---
 
 ## 6. Приёмо-сдаточная проверка на стенде
 
-Рекомендуется держать открытыми 3 окна на `[Вашем ПК]`:
-1. **`[Консоль fw-cli]`** (`ssh -i ~/.ssh/<key> fw-cli@<IP_МЭ>`) — ввод правил и просмотр журналов.
-2. **`[Нагрузочный компьютер]`** (`ssh -i ~/.ssh/<key> debian@<IP_НАГРУЗКИ>`) — генерация трафика из `ns1` в `ns2`.
+Удобно держать открытыми 3 окна на `[Вашем ПК]`:
+1. **`[Консоль fw-cli]`** (`ssh -i ~/.ssh/<key> fw-cli@<IP_МЭ>`) — правила и журналы.
+2. **`[Нагрузочный компьютер]`** (`ssh -i ~/.ssh/<key> debian@<IP_НАГРУЗКИ>`) — трафик из `ns1` (`vx4`) в `ns2` (`vx5`).
 3. **`[Межсетевой экран]`** (`ssh -i ~/.ssh/<key> debian@<IP_МЭ>`) — диагностика и тест целостности.
 
 ### 6.1. Исходное состояние: Default Drop (E10 / M06)
 
-1. **Где выполнять: `[Консоль fw-cli]`** (под `admin`) — проверьте базовое состояние:
+1. **Где выполнять: `[Консоль fw-cli]`** (под `admin`):
    ```text
    fw> sys info
    fw> subsystem list
@@ -327,38 +330,37 @@ ssh -i ~/.ssh/<key> fw-cli@<IP_МЭ>
    fw> integrity status
    fw> rule list
    ```
-   Ожидаемо: режим штатный, `rule list` пуст, `arp_forwarding` включён.
-2. **Где выполнять: `[Нагрузочный компьютер]`** — отправьте `ping` из `ns1` (`ens4`) на `ns2` (`ens5`):
+   Ожидаемо: режим **штатный**, `rule list` пуст, `arp_forwarding` включён, в `if list` видны `ens3` и `vx4`–`vx8`.
+2. **Где выполнять: `[Нагрузочный компьютер]`** — проверьте блокировку по умолчанию:
    ```bash
    sudo ip netns exec ns1 ping -c 3 10.10.0.2
    ```
-   Ожидаемо: `100% packet loss` (блокировка политикой по умолчанию `Drop`).
-3. **Где выполнять: `[Консоль fw-cli]`** — проверьте запрет на добавление правила с управляющим `ens3`:
+   Ожидаемо: `100% packet loss` (политика по умолчанию `Drop`).
+3. **Где выполнять: `[Консоль fw-cli]`** — проверьте запрет на управляющий `ens3`:
    ```text
-   fw> rule add 1 in=ens3 out=ens4 action=accept
+   fw> rule add 1 in=ens3 out=vx4 action=accept
    ```
-   Ожидаемо: отказ с кодом **`M06`**.
+   Ожидаемо: отказ **`M06`**.
 
 ### 6.2. Разрешение транзитного трафика (ICMP + HTTP), запрет Telnet (23) и conntrack
 
-1. **Где выполнять: `[Консоль fw-cli]`** (под `admin`) — добавьте правила между `ens4` (`ns1`) и `ens5` (`ns2`):
+1. **Где выполнять: `[Консоль fw-cli]`** (под `admin`) — добавьте правила между `vx4` (`ns1`) и `vx5` (`ns2`):
    ```text
-   fw> rule add 1 in=ens4 out=ens5 proto=icmp action=accept state=on log=yes comment="allow_icmp_4_5"
-   fw> rule add 2 in=ens5 out=ens4 proto=icmp action=accept state=on log=yes comment="allow_icmp_5_4"
-   fw> rule add 3 in=ens4 out=ens5 proto=tcp dport=80 action=accept state=on log=yes comment="allow_http"
-   fw> rule add 4 in=ens4 out=ens5 proto=tcp dport=23 action=drop log=yes comment="drop_telnet"
+   fw> rule add 1 in=vx4 out=vx5 proto=icmp action=accept state=on log=yes comment="allow_icmp_4_5"
+   fw> rule add 2 in=vx5 out=vx4 proto=icmp action=accept state=on log=yes comment="allow_icmp_5_4"
+   fw> rule add 3 in=vx4 out=vx5 proto=tcp dport=80 action=accept state=on log=yes comment="allow_http"
+   fw> rule add 4 in=vx4 proto=tcp dport=23 action=drop log=yes comment="drop_telnet"
    fw> rule list
    ```
-   *(При `arp_forwarding: true` ARP проходит автоматически; при необходимости можно добавить `eth-proto=arp action=accept`.)*
+   *(Обратите внимание: при `action=drop` поле `out=` указывать **нельзя**, а `Состояние` (`state`) в Web-форме должно быть **`off`**, потому что `out` и `state=on` допустимы только при `action=accept`. При `arp_forwarding: true` ARP проходит автоматически.)*
 
-2. **Где выполнять: `[Нагрузочный компьютер]`** — проверьте прохождение трафика:
+2. **Где выполнять: `[Нагрузочный компьютер]`** — проверьте трафик:
    - **ICMP:**
      ```bash
      sudo ip netns exec ns1 ping -c 4 10.10.0.2
      ```
-     Ожидаемо: `0% packet loss`. В `[Консоли fw-cli]` по `state table` видна запись `ICMP`, по `rule list` растут счётчики.
+     Ожидаемо: `0% packet loss`. В `[Консоли fw-cli]` по `state table` видна запись `ICMP`, по `rule list` растут счётчики правил `1` и `2`.
    - **HTTP (TCP 80) с возвратом по conntrack (`state=on`):**
-     Откройте дополнительную SSH-сессию на `[Нагрузочный компьютер]` для сервера в `ns2`:
      ```bash
      # В 1-м терминале на [Нагрузочном компьютере] (сервер в ns2):
      sudo ip netns exec ns2 python3 -m http.server 80
@@ -366,7 +368,7 @@ ssh -i ~/.ssh/<key> fw-cli@<IP_МЭ>
      # Во 2-м терминале на [Нагрузочном компьютере] (клиент в ns1):
      sudo ip netns exec ns1 curl -I http://10.10.0.2/
      ```
-     Ожидаемо: ответ HTTP `200 OK`, в `[Консоли fw-cli]` по `state table` видно `TCP ESTABLISHED`.
+     Ожидаемо: `HTTP/1.0 200 OK`, в `state table` видно `TCP ESTABLISHED`.
    - **Запрет TCP 23 (Telnet):**
      ```bash
      # На [Нагрузочном компьютере]:
@@ -380,8 +382,6 @@ ssh -i ~/.ssh/<key> fw-cli@<IP_МЭ>
      ```
      Ожидаемо: блокировка `conntrack` и запись `drop` в журнале пакетов.
 
-   > Если разрешённый `ping` не доходит: на **`[Межсетевом экране]`** запустите `sudo tcpdump -eni ens4` и `sudo tcpdump -eni ens5` во время пинга. Если кадры входят в `ens4` и уходят с `ens5` на `[Межсетевом экране]`, но не появляются в `ns2` на `[Нагрузочном компьютере]`, значит в OpenStack на портах `ens4`–`ens8` включён `port_security` — его нужно отключить в настройках портов OpenStack.
-
 ### 6.3. Журналы событий и пакетов (FR-35..FR-39)
 
 **Где выполнять: `[Консоль fw-cli]`** (или на вкладке **Журналы** в Web на `[Вашем ПК]`):
@@ -390,7 +390,7 @@ fw> log events show page=1
 fw> log packets show page=1
 fw> log packets show action=drop page=1
 ```
-Ожидаемо: видны события (`E01`, `E20`, ...) и пакеты `pass`/`drop` с адресами `10.10.0.1` / `10.10.0.2`, интерфейсами `ens4`/`ens5` и номерами правил.
+Ожидаемо: видны события (`E01`, `E20`, ...) и пакеты `pass`/`drop` с адресами `10.10.0.1` / `10.10.0.2`, интерфейсами `vx4`/`vx5` и номерами правил.
 
 ### 6.4. Ролевой доступ (rw / ro), понижение M04 и сброс сеанса (M15)
 
@@ -402,7 +402,7 @@ fw> log packets show action=drop page=1
 2. **Где выполнять: `[Ваш ПК]`** (новое окно терминала → вторая **`[Консоль fw-cli]`** под `auditor`):
    - `ssh -i ~/.ssh/<key> fw-cli@<IP_МЭ>`, вход под `auditor`.
    - `rule list`, `state table`, `log events show` — работают.
-   - `rule add 5 in=ens4 out=ens5 proto=icmp action=accept` — отказ **`M03`**, в журнале событий пишется **`E50`**.
+   - `rule add 5 in=vx4 out=vx5 proto=icmp action=accept` — отказ **`M03`**, в журнале событий пишется **`E50`**.
 3. **Где выполнять: `[Ваш ПК]`** (ещё одно окно → вход под `admin`):
    - Второй сеанс `admin` понижается до `ro` с предупреждением **`M04`** (**`E04`**).
 4. **Где выполнять: `[Консоль fw-cli]`** (первый активный `rw`-сеанс `admin`):
@@ -456,16 +456,17 @@ fw> log packets show action=drop page=1
   ```bash
   sudo journalctl -u fw-logd -u fw-authd -u fw-web-listener -u fw-integrityd -u fw-filter -u 'php*-fpm' -u nginx -n 100 --no-pager
   ```
-- **Диагностика прохождения L2-кадров (выполнять на `[Межсетевом экране]`):**
+- **Диагностика L2-кадров и VXLAN (выполнять на `[Межсетевом экране]`):**
   ```bash
-  sudo tcpdump -eni ens4
-  sudo tcpdump -eni ens5
+  sudo tcpdump -eni vx4
+  sudo tcpdump -eni vx5
+  sudo tcpdump -eni ens4 udp port 4789
   ```
 - **Проверка прав и ACL (выполнять на `[Межсетевом экране]`):**
   ```bash
-  ls -ld /run/fw /var/lib/fw /etc/fw /etc/fw/ssl
-  ls -la /run/fw /etc/fw
-  getfacl /var/lib/fw /etc/fw/accounts.json /etc/fw/policy.json
+  sudo ls -ld /run/fw /var/lib/fw /etc/fw /etc/fw/ssl
+  sudo ls -la /run/fw /etc/fw
+  sudo getfacl /etc/sudoers.d /var/lib/fw /etc/fw/accounts.json /etc/fw/policy.json
   getcap /usr/lib/fw/bin/fw-filter
   ```
 - **Обновление эталона после правки конфигурации/правил:** выполняется автоматически при `config save` (в CLI или Web). При правке кода/юнитов пересоберите архив на `[Межсетевом экране]` через `scripts/build_bundle.sh`.
