@@ -16,6 +16,7 @@
 Методы:
   - Check — одна проверка: кадр, ожидаемый результат, требование ТЗ
   - phases — этапы сценария для топологии
+  - preflight — контроль канала: ARP в обе стороны (иначе результатам DROP верить нельзя)
   - run_check — выполнить проверку и вывести строку результата
   - main — разбор аргументов, этапы, итог (код возврата 0 — все проверки пройдены)
 
@@ -91,6 +92,26 @@ def phases(top):
     ]
 
 
+def preflight(top):
+    """Контроль канала: ARP в обе стороны должен пройти через МЭ (пересылка ARP по
+    умолчанию). Если не прошёл, кадры теряются по пути к тестовому компьютеру, и
+    результатам DROP верить нельзя. Возвращает True, если канал исправен."""
+    print("\n=== Контроль канала: ARP %s <-> %s ===" % (SRC, DST))
+    ok = True
+    for s, d in ((SRC, DST), (DST, SRC)):
+        res = traffic.check_packet(s, d, proto="arp", topology=top, timeout=1.5)
+        good = res["status"] == "PASS"
+        ok &= good
+        print("  [%s] ARP %s -> %s: %s" % ("OK " if good else "ОШИБКА", traffic.port_label(top, s),
+                                           traffic.port_label(top, d), res["status"]))
+    if not ok:
+        print("  ARP не проходит: проверьте кабели, режим promisc на картах и пересылку ARP на МЭ\n"
+              "  (state status: «Пересылка ARP: yes» или правило eth-proto=arp action=accept).\n"
+              "  Пока канал не исправен, проверка «DROP» ничего не доказывает. Запуск без\n"
+              "  контроля: --no-preflight.")
+    return ok
+
+
 def run_check(c, top):
     res = traffic.check_packet(c.src, c.dst, proto=c.proto, topology=top, **c.kw)
     got = res["status"]
@@ -110,6 +131,8 @@ def main(argv=None):
                     help="выполнить только этот этап (можно несколько раз)")
     ap.add_argument("--yes", action="store_true", help="не ждать Enter перед этапами")
     ap.add_argument("--topology", help="файл топологии")
+    ap.add_argument("--no-preflight", action="store_true",
+                    help="не проверять канал ARP перед этапами (если пересылка ARP на МЭ выключена)")
     a = ap.parse_args(argv)
 
     if not traffic.HAVE_SCAPY:
@@ -122,7 +145,15 @@ def main(argv=None):
         traffic.require_iface(top, DST)
     except traffic.TopologyError as e:
         sys.exit("Ошибка топологии: %s" % e)
+    try:
+        return _run(a, top)
+    except traffic.SetupError as e:
+        sys.exit("Тестовый компьютер не готов: %s" % e)
 
+
+def _run(a, top):
+    if not a.no_preflight and not preflight(top):
+        return 3
     selected = a.phase or list("ABCD")
     results = []
     for letter, title, actions, checks in phases(top):

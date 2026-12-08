@@ -12,6 +12,8 @@
              маршрутизации, поэтому FIB / netns для него не нужны.
 Методы:
   - TopologyError — ошибка файла топологии
+  - SetupError — тестовый компьютер не готов (слушающая карта не в promisc)
+  - not_promisc — карты Linux без режима promisc (без него проверки ложно дают DROP)
   - load_topology — прочитать topology.json (порт -> карта тестового ПК, интерфейс МЭ, MAC, IP)
   - port_label — подпись порта для вывода («порт 1 (ETH0 / enp3s0)»)
   - require_iface — карта тестового ПК, подключённая к порту (ошибка, если не задана)
@@ -60,6 +62,35 @@ NO_SCAPY = "Для работы генератора нужна библиоте
 
 class TopologyError(Exception):
     """Ошибка файла топологии: нет файла, порта или карты тестового компьютера."""
+
+
+class SetupError(Exception):
+    """Тестовый компьютер не готов: например, слушающая карта не в режиме promisc."""
+
+
+IFF_PROMISC = 0x100
+
+
+def _iface_flags(name):
+    """Флаги интерфейса Linux из /sys/class/net/<имя>/flags; None — не Linux или карты нет."""
+    try:
+        with open("/sys/class/net/%s/flags" % name) as f:
+            return int(f.read().strip(), 16)
+    except (OSError, ValueError):
+        return None
+
+
+def not_promisc(ifaces):
+    """Карты (Linux), которые не в режиме promisc. Пробные кадры адресованы условным MAC,
+    и без promisc карта их отбрасывает. Scapy включает promisc только на время перехвата,
+    а через USB-адаптеры и usbipd это происходит с задержкой: первый кадр теряется, и
+    проверка ложно показывает DROP. Поэтому promisc должен быть включён заранее."""
+    out = []
+    for name in ifaces:
+        flags = _iface_flags(name)
+        if flags is not None and not flags & IFF_PROMISC:
+            out.append(name)
+    return out
 
 
 def load_topology(path=None):
@@ -203,6 +234,11 @@ def check_packet(src_port, dst_port, proto="icmp", timeout=1.0, topology=None, *
     require_iface(topology, dst_port)
     ports = listen_ports(topology, src_port)
     iface_to_port = {topology[str(p)]["iface"]: p for p in ports}
+    bad = not_promisc(iface_to_port)
+    if bad:
+        raise SetupError("карты %s не в режиме promisc: кадр может потеряться, и проверка ложно "
+                         "покажет DROP. Включите: %s" % (", ".join(bad), "; ".join(
+                             "ip link set %s promisc on" % b for b in bad)))
 
     marker = new_marker()
     pkt = craft_packet(topology[str(src_port)], topology[str(dst_port)], proto=proto,
@@ -280,8 +316,14 @@ def show_ports(topology):
     for p in sorted(topology, key=int):
         i = topology[p]
         iface = i.get("iface") or "-"
-        state = ("не задана" if iface == "-" else
-                 "есть" if iface in local else "НЕТ на этом компьютере")
+        if iface == "-":
+            state = "не задана"
+        elif iface not in local:
+            state = "НЕТ на этом компьютере"
+        elif not_promisc([iface]):
+            state = "есть, НЕ promisc (ip link set %s promisc on)" % iface
+        else:
+            state = "есть"
         print("%-5s %-6s %-10s %-14s %-12s %-18s %s" % (p, i.get("panel", "-"), i.get("fw_iface", "-"),
                                                        iface, i["ip"], i["mac"], state))
     print("\nСетевые карты этого компьютера (имя для поля iface):")
@@ -366,6 +408,8 @@ def main(argv=None):
         return 0 if res["status"] == "PASS" else 1
     except TopologyError as e:
         sys.exit("Ошибка топологии: %s" % e)
+    except SetupError as e:
+        sys.exit("Тестовый компьютер не готов: %s" % e)
 
 
 if __name__ == "__main__":

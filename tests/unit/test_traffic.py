@@ -92,6 +92,29 @@ class MarkerTest(unittest.TestCase):
         self.assertIsNone(traffic.marker_in(b"no marker here"))
 
 
+class PromiscTest(unittest.TestCase):
+    """Без promisc на слушающих картах check должен отказаться работать, а не дать ложный DROP."""
+
+    def setUp(self):
+        self.orig = traffic._iface_flags
+
+    def tearDown(self):
+        traffic._iface_flags = self.orig
+
+    def test_not_promisc(self):
+        flags = {"a": 0x1103, "b": 0x1003, "c": None}   # a — promisc, b — нет, c — неизвестно
+        traffic._iface_flags = flags.get
+        self.assertEqual(traffic.not_promisc(["a", "b", "c"]), ["b"])
+
+    @unittest.skipUnless(traffic.HAVE_SCAPY, "нет Scapy")
+    def test_check_refuses_without_promisc(self):
+        traffic._iface_flags = lambda name: 0x1003
+        top = {"1": _port(1, "a"), "2": _port(2, "b")}
+        with self.assertRaises(traffic.SetupError) as cm:
+            traffic.check_packet(1, 2, topology=top)
+        self.assertIn("ip link set b promisc on", str(cm.exception))
+
+
 class StandTopologyTest(unittest.TestCase):
     """topology.json в репозитории описывает ETH0..ETH4 = enp3s0..enp7s0 стенда."""
 
