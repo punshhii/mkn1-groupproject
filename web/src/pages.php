@@ -168,7 +168,7 @@ a.btn{display:inline-block;padding:.05em .5em;border:1px solid #bbb;border-radiu
 .rf .seg label:has(input:checked){background:#2d3e50;color:#fff;border-color:#2d3e50}
 .rf .seg label:has(input:checked) small{color:#dfe5ec}
 .rf .seg label:has(input:focus-visible){outline:2px solid #5b8def}
-.rf .chk{display:inline-flex;align-items:center;gap:.35em;margin:.15em 1.2em .15em 0;cursor:pointer}
+.box .rf .chk{display:inline-flex;align-items:center;gap:.35em;margin:.15em 1.4em .15em 0;cursor:pointer}
 .rf .chk.off{opacity:.4;cursor:not-allowed}
 .rf .outs{display:flex;flex-wrap:wrap;padding:.2em 0}
 .rf details.more{margin-top:.6em}
