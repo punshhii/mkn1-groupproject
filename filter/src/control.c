@@ -348,9 +348,8 @@ static const char *ct_state_str(ct_state_t st) {
         case CT_TCP_SYN_RECV:    return "SYN_RECV";
         case CT_TCP_ESTABLISHED: return "ESTABLISHED";
         case CT_TCP_FIN_WAIT:    return "FIN_WAIT";
-        case CT_UDP_UNREPLIED:   return "UDP_UNREPLIED";
-        case CT_UDP_REPLIED:     return "UDP_REPLIED";
-        case CT_ICMP_REQUEST:    return "ICMP_REQUEST";
+        case CT_CONNECTING:      return "CONNECTING";
+        case CT_CONNECTED:       return "CONNECTED";
         default:                 return "UNKNOWN";
     }
 }

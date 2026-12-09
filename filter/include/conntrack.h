@@ -38,11 +38,9 @@ typedef enum {
     CT_TCP_SYN_RECV = 2,       /* Сервер ответил SYN-ACK */
     CT_TCP_ESTABLISHED = 3,    /* 3-way handshake завершён, соединение установлено */
     CT_TCP_FIN_WAIT = 4,       /* Получен FIN (финализация) */
-    /* UDP */
-    CT_UDP_UNREPLIED = 5,      /* Первый UDP пакет */
-    CT_UDP_REPLIED = 6,        /* Получен обратный ответ */
-    /* ICMP */
-    CT_ICMP_REQUEST = 7        /* Отправлен Echo Request */
+    /* Остальные протоколы (UDP, ICMP Echo): общий автомат обмена */
+    CT_CONNECTING = 5,         /* Прошёл пакет от клиента к серверу, ответа ещё не было */
+    CT_CONNECTED = 6           /* Прошёл ответный пакет от сервера к клиенту */
 } ct_state_t;
 
 /* Направление пакета относительно первого пакета соединения */
