@@ -67,7 +67,7 @@ class Browser:
 
     def post(self, query, **fields):
         fields.setdefault("csrf", self.csrf())
-        data = urllib.parse.urlencode(fields).encode()
+        data = urllib.parse.urlencode(fields, doseq=True).encode()  # списки — повтор поля (out[])
         with self.opener.open(self.base + query, data=data, timeout=30) as r:
             self.page = r.read().decode("utf-8")
         return self.page
@@ -290,6 +290,52 @@ class WebTest(unittest.TestCase):
         self.assertIn("Операция выполнена", self.b.post("?page=policy", action="rule_del", id="10"))
         self.assertIn("Операция выполнена", self.b.post("?page=policy", action="rule_del", id="20"))
         self.assertNotIn("tls-alt", self.b.page)
+
+    def test_policy_rule_form(self):
+        """Форма правила: поля по действию и протоколу, выходы галочками без управляющего
+        порта, ошибка у поля с сохранением ввода, «Изменить» с текущими значениями,
+        номер меньше существующих (таблица уходит в ПС-1 по возрастанию номеров)."""
+        self.b.login()
+        page = self.b.get("?page=policy")
+        self.assertIn('id="rf"', page)
+        self.assertIn('data-act="accept"', page)
+        self.assertIn('data-proto="tcp udp"', page)
+        self.assertIn('name="out[]" value="eth1"', page)
+        self.assertNotIn('name="out[]" value="eth0"', page)  # управляющий порт не предлагается
+        form = dict(action="rule_add", form_full="1", rule_action="accept", active="yes")
+        # ошибка проверки: сообщение рядом с полем, введённое сохраняется
+        page = self.b.post("?page=policy", **form, id="30", proto="tcp", dport="99999",
+                           comment="keep-me", **{"in": "eth1", "out[]": ["eth2"]})
+        self.assertIn('class="ferr"', page)
+        self.assertIn('name="dport" value="99999" class="bad"', page)
+        self.assertIn('value="keep-me"', page)
+        # accept без отмеченных выходов — явная ошибка
+        page = self.b.post("?page=policy", **form, id="30", proto="icmp", **{"in": "eth1"})
+        self.assertIn("отметьте хотя бы один выходной интерфейс", page)
+        # выходы галочками; затем правило с номером меньше существующих
+        page = self.b.post("?page=policy", **form, id="30", proto="icmp", state="on",
+                           comment="icmp-30", **{"in": "eth1", "out[]": ["eth2"]})
+        self.assertIn("Операция выполнена", page)
+        page = self.b.post("?page=policy", action="rule_add", form_full="1", rule_action="drop",
+                           id="25", proto="tcp", dport="23", log="yes", comment="no-telnet",
+                           **{"in": "eth1"})
+        self.assertIn("Операция выполнена", page)
+        ids = [r["id"] for r in mock_core._state["rules"]]
+        self.assertEqual(ids, sorted(ids))  # ПС-1 получил таблицу по возрастанию номеров
+        # «Изменить»: режим изменения с текущими значениями
+        page = self.b.get("?page=policy&edit=30")
+        self.assertIn("Изменение правила 30", page)
+        self.assertIn('name="out[]" value="eth2" checked', page)
+        self.assertIn('value="icmp-30"', page)
+        # снятый флажок журнала при изменении выключает его (пара hidden + checkbox)
+        page = self.b.post("?page=policy", action="rule_edit", form_full="1", rule_action="accept",
+                           id="30", proto="icmp", state="on", log="no", comment="icmp-30b",
+                           **{"in": "eth1", "out[]": ["eth2"]})
+        self.assertIn("Операция выполнена", page)
+        rule30 = next(r for r in mock_core._state["rules"] if r["id"] == 30)
+        self.assertFalse(rule30.get("log"))
+        for n in ("25", "30"):
+            self.assertIn("Операция выполнена", self.b.post("?page=policy", action="rule_del", id=n))
 
     def test_logs_events_packets_and_clear(self):
         self.b.login()

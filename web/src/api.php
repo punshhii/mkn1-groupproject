@@ -313,7 +313,9 @@ final class FwApi
 
 function fw_err_m06(string $field, string $allowed): FwProtocolError
 {
-    return new FwProtocolError('M06', FwProtocol::messageText('M06', ['field' => $field, 'allowed' => $allowed]));
+    $e = new FwProtocolError('M06', FwProtocol::messageText('M06', ['field' => $field, 'allowed' => $allowed]));
+    $e->fwField = $field;  // форма правила показывает ошибку рядом с этим полем
+    return $e;
 }
 
 function fw_check_int($raw, string $field, int $lo, int $hi): int

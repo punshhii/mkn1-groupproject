@@ -135,6 +135,7 @@ function fw_server_handle(): void
     }
     $csrf = fw_auth_csrf();
     $messages = [];
+    $formState = null;  // форма правила с введёнными значениями и полем ошибки — при неудаче
 
     // право на просмотр раздела — ПС-5; аварийный режим — M10
     $denied = fw_page_denied($page, false, $mode['emergency']);
@@ -180,17 +181,25 @@ function fw_server_handle(): void
                                 ['reason' => $e->fwCode . ': ' . $e->fwMessage]);
                 }
                 $messages[] = ['error', $e->fwMessage];
+                if ($action === 'rule_add' || $action === 'rule_edit') {
+                    // M07 (номер занят) относится к полю номера
+                    $field = $e->fwField ?? ($e->fwCode === 'M07' ? 'N' : null);
+                    $formState = ['action' => $action, 'values' => $_POST,
+                                  'field' => $field, 'message' => $e->fwMessage];
+                }
             }
         }
     }
 
-    $body = $denied === null ? fw_section_body($api, $page, $s, $mode, $csrf) : '';
+    $body = $denied === null ? fw_section_body($api, $page, $s, $mode, $csrf, $formState) : '';
     echo fw_layout($page, $s, $mode, $messages, $body, $csrf);
 }
 
 function fw_m06(string $field, string $allowed): FwProtocolError
 {
-    return new FwProtocolError('M06', FwProtocol::messageText('M06', ['field' => $field, 'allowed' => $allowed]));
+    $e = new FwProtocolError('M06', FwProtocol::messageText('M06', ['field' => $field, 'allowed' => $allowed]));
+    $e->fwField = $field;
+    return $e;
 }
 
 function fw_check_cidr(string $v, string $field): string
@@ -214,6 +223,9 @@ function fw_web_load_json(string $path): ?array
 
 function fw_web_replace_rules(FwApi $api, array $cliRules): void
 {
+    // ПС-1 принимает таблицу только по возрастанию номеров; rule add дописывает новое
+    // правило в конец, и номер меньше существующих отклонялся бы с M07
+    usort($cliRules, fn($a, $b) => (int)$a['id'] <=> (int)$b['id']);
     $ifaces = $api->ifaces();
     $payloadRules = array_values(array_map(fn($r) => fw_rule_to_filter($r, $ifaces), $cliRules));
     $tmp = $api->runDir . '/policy.web.' . getmypid() . '.json';
@@ -311,6 +323,23 @@ function fw_web_current_params(FwApi $api): array
 }
 
 /** Выполнить действие (право уже проверено ПС-5) -> ['ok', M09] или FwProtocolError. */
+/**
+ * Поля формы правила -> поля проверки. Выходные интерфейсы приходят галочками out[]
+ * (или строкой «a,b» — CLI-совместимый ввод и тесты). Форма шлёт form_full=1: тогда
+ * accept без единого выхода — явная ошибка, а не «оставить прежние» при изменении.
+ */
+function fw_rule_form_input(string $action, array $in): array
+{
+    if (is_array($in['out'] ?? null)) {
+        $in['out'] = implode(',', array_filter(array_map('strval', $in['out']), fn($v) => $v !== ''));
+    }
+    if (in_array($action, ['rule_add', 'rule_edit'], true) && ($in['form_full'] ?? '') === '1'
+        && ($in['rule_action'] ?? '') === 'accept' && trim((string)($in['out'] ?? '')) === '') {
+        throw fw_err_m06('out', 'отметьте хотя бы один выходной интерфейс');
+    }
+    return $in;
+}
+
 function fw_do_action(FwApi $api, array $s, string $action, array $in): array
 {
     $cmd = FW_ACTIONS[$action][1];
@@ -320,6 +349,7 @@ function fw_do_action(FwApi $api, array $s, string $action, array $in): array
         case 'rule_enable':
         case 'rule_disable':
         case 'rule_del': {
+            $in = fw_rule_form_input($action, $in);
             $ifaces = $api->ifaces();
             $recs = $api->call('filter', 'rule.get')['rules'] ?? [];
             $rules = array_map(fn($r) => fw_rule_from_filter($r, $ifaces), $recs);
@@ -697,7 +727,8 @@ function fw_try(callable $fn, &$err)
     }
 }
 
-function fw_section_body(FwApi $api, string $page, array $s, array $mode, string $csrf): string
+function fw_section_body(FwApi $api, string $page, array $s, array $mode, string $csrf,
+                         ?array $formState = null): string
 {
     $err = [];
     $rw = $s['role'] === 'rw';  // кнопки изменения для ro не показываются (право всё равно решает ПС-5)
@@ -748,42 +779,25 @@ function fw_section_body(FwApi $api, string $page, array $s, array $mode, string
              'proto' => 'Прот.', 'sport' => 'П. ист.', 'dport' => 'П. пол.', 'action' => 'Действие',
              'target' => 'Куда', 'state' => 'Сост.', 'log' => 'Лог', 'hits' => 'Сраб.', 'comment' => 'Комм.'],
             $rows,
-            $actions ? fn($r) => ($r['active'] === 'yes'
+            $actions ? fn($r) => '<a class="btn" href="?page=policy&amp;edit=' . (int)$r['id'] . '#rule-form">Изменить</a> '
+                . ($r['active'] === 'yes'
                 ? fw_form('policy', 'rule_disable', ['id' => $r['id']], 'Выкл', $csrf)
                 : fw_form('policy', 'rule_enable', ['id' => $r['id']], 'Вкл', $csrf))
                 . ' ' . fw_form('policy', 'rule_del', ['id' => $r['id']], 'Удалить', $csrf, '',
                                 FW_ACTIONS['rule_del'][2])
                 : null);
         if ($actions) {
-            $ifOpts = '<option value="any">any</option>'
-                    . implode('', array_map(fn($n) => '<option value="' . fw_h($n) . '">' . fw_h($n) . '</option>', $ifaces));
-            $html .= '<div class="box"><h2>Добавить / изменить правило</h2>'
-                   . '<p>Для изменения существующего правила укажите его N и действие ниже:</p>'
-                   . fw_form('policy', 'rule_add', [], 'Добавить правило', $csrf,
-                       '<label>N <input name="id" size="4" required></label>'
-                       . '<label>Вход <select name="in">' . $ifOpts . '</select></label>'
-                       . '<label>Источник IP <input name="src" value="any" size="14"></label>'
-                       . '<label>Получатель IP <input name="dst" value="any" size="14"></label>'
-                       . '<label>Протокол <select name="proto"><option>any</option><option>tcp</option><option>udp</option><option>icmp</option></select></label>'
-                       . '<label>Порт ист. <input name="sport" value="any" size="8"></label>'
-                       . '<label>Порт пол. <input name="dport" value="any" size="8"></label>'
-                       . '<label>eth-proto <select name="eth-proto"><option>any</option><option>arp</option><option>other</option></select></label>'
-                       . '<label>Действие <select name="rule_action"><option>accept</option><option>drop</option><option>goto</option></select></label>'
-                       . '<label>Выход (через запятую) <input name="out" placeholder="ens4" size="12"></label>'
-                       . '<label>Переход N <input name="to" size="5"></label>'
-                       . '<label>Состояние <select name="state"><option>off</option><option>on</option></select></label>'
-                       . '<label>Лог <select name="log"><option>no</option><option>yes</option></select></label>'
-                       . '<label>Комм. <input name="comment" size="16"></label> ');
-            $html .= '<hr>' . fw_form('policy', 'rule_edit', [], 'Изменить правило N', $csrf,
-                       '<label>N <input name="id" size="4" required></label>'
-                       . '<label>action <input name="rule_action" placeholder="accept|drop|goto" size="10"></label>'
-                       . '<label>proto <input name="proto" size="6"></label>'
-                       . '<label>dport <input name="dport" size="8"></label>'
-                       . '<label>out <input name="out" size="10"></label>'
-                       . '<label>state <input name="state" size="4"></label>'
-                       . '<label>log <input name="log" size="4"></label>'
-                       . '<label>comment <input name="comment" size="14"></label> ')
-                   . '</div>';
+            $edit = null;
+            if ($formState === null && ctype_digit((string)($_GET['edit'] ?? ''))) {
+                foreach ($rules as $r) {
+                    if ($r['id'] === (int)$_GET['edit']) {
+                        $edit = $r;
+                        break;
+                    }
+                }
+            }
+            $filterIfaces = array_values(array_diff($ifaces, $api->mgmt()));
+            $html .= fw_rule_form($csrf, $filterIfaces, $rules, $edit, $formState);
         }
     } elseif ($page === 'logs') {
         $tab = ($_GET['tab'] ?? 'events') === 'packets' ? 'packets' : 'events';
