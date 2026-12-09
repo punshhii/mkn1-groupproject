@@ -268,10 +268,19 @@ static void fix_l4_checksum(uint8_t *frame, size_t frame_len) {
     }
 }
 
+static void init_decision(rule_decision_t *dec, rule_verdict_t verdict, rule_id_t rule_id) {
+    memset(dec, 0, sizeof(*dec));
+    dec->verdict = verdict;
+    dec->rule_id = rule_id;
+    for (int k = 0; k < MAX_INTERFACES; ++k) {
+        dec->out_ifaces[k] = -1;
+    }
+}
+
 static void process_packet(uint8_t *frame, size_t frame_len, int8_t in_iface) {
     control_inc_stat_rx();
 
-    /* 1. Режим аварийной блокировки (FR-48) */
+    /* 1. Режим аварийной блокировки (FR-48) — в журнал пакетов не пишется */
     if (control_is_emergency_blocked()) {
         control_inc_stat_drop();
         return;
@@ -282,7 +291,10 @@ static void process_packet(uint8_t *frame, size_t frame_len, int8_t in_iface) {
     parse_result_t pr = parse_frame(frame, (unsigned)frame_len, in_iface, &pkt);
 
     if (pr == PARSE_DROP_MALFORMED) {
-        /* FR-12: повреждённый заголовок — кадр удаляется */
+        /* FR-12: повреждённый заголовок — кадр удаляется и регистрируется в журнале */
+        rule_decision_t drop_dec;
+        init_decision(&drop_dec, RULE_MATCH_DROP, 0);
+        pktlog_log_packet(&pkt, &drop_dec, 0);
         control_inc_stat_drop();
         return;
     }
@@ -300,20 +312,27 @@ static void process_packet(uint8_t *frame, size_t frame_len, int8_t in_iface) {
                     io_send_frame(oi, frame, frame_len);
                 }
             }
-            if (dec.log) pktlog_log_packet(&pkt, &dec, 0);
+            pktlog_log_packet(&pkt, &dec, 0);
             control_inc_stat_tx();
         } else if (dec.verdict == RULE_MATCH_ARP_FORWARD) {
-            /* FR-11: ARP с включённой пересылкой — отправить на все интерфейсы кроме входного */
+            /* FR-11: ARP с включённой пересылкой — отправить на все фильтрующие интерфейсы кроме входного */
             uint8_t iface_count = io_get_iface_count();
+            dec.out_count = 0;
+            for (int k = 0; k < MAX_INTERFACES; ++k) {
+                dec.out_ifaces[k] = -1;
+            }
             for (uint8_t o = 0; o < iface_count; ++o) {
-                if ((int8_t)o != in_iface) {
-                    io_send_frame((int)o, frame, frame_len);
+                if ((int8_t)o != in_iface && !io_is_mgmt_iface((int)o)) {
+                    if (io_send_frame((int)o, frame, frame_len) == 0 && dec.out_count < MAX_INTERFACES) {
+                        dec.out_ifaces[dec.out_count++] = (int8_t)o;
+                    }
                 }
             }
+            pktlog_log_packet(&pkt, &dec, 0);
             control_inc_stat_tx();
         } else {
             /* DROP / DEFAULT_DROP */
-            if (dec.log) pktlog_log_packet(&pkt, &dec, 0);
+            pktlog_log_packet(&pkt, &dec, 0);
             control_inc_stat_drop();
         }
         return;
@@ -325,7 +344,7 @@ static void process_packet(uint8_t *frame, size_t frame_len, int8_t in_iface) {
         ct_result_t cr = ct_process_packet(&pkt, &ct_act);
 
         if (cr == CT_RES_FORWARD) {
-            /* Пакет принадлежит существующему соединению — пересылка */
+            /* Пакет принадлежит существующему соединению — пересылка и запись в журнал */
             fix_l4_checksum(frame, frame_len);
             for (uint8_t o = 0; o < ct_act.out_count; ++o) {
                 int8_t oi = ct_act.out_ifaces[o];
@@ -333,27 +352,29 @@ static void process_packet(uint8_t *frame, size_t frame_len, int8_t in_iface) {
                     io_send_frame(oi, frame, frame_len);
                 }
             }
+            rule_decision_t ct_dec;
+            init_decision(&ct_dec, RULE_MATCH_ACCEPT, ct_act.rule_id);
+            ct_dec.out_count = ct_act.out_count;
+            for (uint8_t k = 0; k < ct_act.out_count && k < MAX_INTERFACES; ++k) {
+                ct_dec.out_ifaces[k] = ct_act.out_ifaces[k];
+            }
+            pktlog_log_packet(&pkt, &ct_dec, ct_act.conn_id);
             control_inc_stat_tx();
             return;
         }
 
         if (cr == CT_RES_DROP_OUT_OF_CONTEXT) {
-            /* FR-15, FR-16, FR-22: пакет вне контекста — сброс и запись в журнал при флаге log */
+            /* FR-15, FR-16, FR-22: пакет вне контекста — сброс и запись в журнал */
             rule_decision_t drop_dec;
-            memset(&drop_dec, 0, sizeof(drop_dec));
-            drop_dec.verdict = RULE_MATCH_DROP;
+            init_decision(&drop_dec, RULE_MATCH_DROP, 0);
             if (ct_act.conn_id != 0) {
                 drop_dec.rule_id = ct_act.rule_id;
-                drop_dec.log = ct_act.rule_log;
             } else {
                 rule_decision_t mdec;
                 rules_match(&pkt, &mdec);
                 drop_dec.rule_id = mdec.rule_id;
-                drop_dec.log = mdec.log;
             }
-            if (drop_dec.log) {
-                pktlog_log_packet(&pkt, &drop_dec, ct_act.conn_id);
-            }
+            pktlog_log_packet(&pkt, &drop_dec, ct_act.conn_id);
             control_inc_stat_drop();
             return;
         }
@@ -374,8 +395,8 @@ static void process_packet(uint8_t *frame, size_t frame_len, int8_t in_iface) {
             }
         }
 
-        /* 5.2. Логирование */
-        if (dec.log) pktlog_log_packet(&pkt, &dec, conn_id);
+        /* 5.2. Безусловная регистрация в журнале пакетов */
+        pktlog_log_packet(&pkt, &dec, conn_id);
 
         /* 5.3. Пересылка на выходные интерфейсы */
         fix_l4_checksum(frame, frame_len);
@@ -389,7 +410,7 @@ static void process_packet(uint8_t *frame, size_t frame_len, int8_t in_iface) {
 
     } else {
         /* RULE_MATCH_DROP / RULE_MATCH_DEFAULT_DROP */
-        if (dec.log) pktlog_log_packet(&pkt, &dec, 0);
+        pktlog_log_packet(&pkt, &dec, 0);
         control_inc_stat_drop();
     }
 }

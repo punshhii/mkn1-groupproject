@@ -348,19 +348,20 @@ static const char *ct_state_str(ct_state_t st) {
         case CT_TCP_SYN_RECV:    return "SYN_RECV";
         case CT_TCP_ESTABLISHED: return "ESTABLISHED";
         case CT_TCP_FIN_WAIT:    return "FIN_WAIT";
-        case CT_UDP_UNREPLIED:   return "UDP_UNREPLIED";
-        case CT_UDP_REPLIED:     return "UDP_REPLIED";
-        case CT_ICMP_REQUEST:    return "ICMP_REQUEST";
+        case CT_CONNECTING:      return "CONNECTING";
+        case CT_CONNECTED:       return "CONNECTED";
         default:                 return "UNKNOWN";
     }
 }
 
-static const char *proto_name_str(uint8_t proto) {
+static const char *proto_name_str(uint8_t proto, char *buf, size_t sz) {
     switch (proto) {
         case 6:  return "tcp";
         case 17: return "udp";
         case 1:  return "icmp";
-        default: return "unknown";
+        default:
+            snprintf(buf, sz, "ip/%u", proto);
+            return buf;
     }
 }
 
@@ -378,7 +379,7 @@ static int handle_state_list(json_buf_t *res_pl) {
     json_buf_append(res_pl, "{\"entries\":[");
     for (uint32_t i = 0; i < count; ++i) {
         if (i > 0) json_buf_append(res_pl, ",");
-        char client_str[16], server_str[16];
+        char client_str[16], server_str[16], proto_buf[16];
         ip_to_str(entries[i].client_ip, client_str, sizeof(client_str));
         ip_to_str(entries[i].server_ip, server_str, sizeof(server_str));
 
@@ -391,7 +392,7 @@ static int handle_state_list(json_buf_t *res_pl) {
             "\"server_packets\":%llu,\"server_bytes\":%llu,"
             "\"state\":\"%s\",\"in_iface\":%d,\"out_ifaces\":[",
             entries[i].conn_id,
-            proto_name_str(entries[i].proto),
+            proto_name_str(entries[i].proto, proto_buf, sizeof(proto_buf)),
             client_str, entries[i].client_port,
             server_str, entries[i].server_port,
             client_str, server_str, entries[i].client_port, entries[i].server_port,

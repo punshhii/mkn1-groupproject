@@ -145,6 +145,20 @@ bool ct_is_enabled(void)
     return g_cfg.conntrack_enabled;
 }
 
+static void ct_packet_ports(const parsed_packet_t *pkt, uint16_t *out_sport, uint16_t *out_dport)
+{
+    if (pkt->ip_proto == 6 || pkt->ip_proto == 17) {
+        *out_sport = pkt->sport;
+        *out_dport = pkt->dport;
+    } else if (pkt->ip_proto == 1) {
+        *out_sport = pkt->icmp_id;
+        *out_dport = 0;
+    } else {
+        *out_sport = 0;
+        *out_dport = 0;
+    }
+}
+
 static bool match_entry_dir(const ct_entry_t *e, const parsed_packet_t *pkt, ct_dir_t *out_dir)
 {
     if (e->proto != pkt->ip_proto) {
@@ -175,6 +189,16 @@ static bool match_entry_dir(const ct_entry_t *e, const parsed_packet_t *pkt, ct_
             *out_dir = CT_DIR_REPLY;
             return true;
         }
+    } else {
+        /* Прочие IPv4-протоколы: сопоставление по паре IP и номеру протокола */
+        if (pkt->src_ip == e->orig_src_ip && pkt->dst_ip == e->orig_dst_ip) {
+            *out_dir = CT_DIR_ORIGINAL;
+            return true;
+        }
+        if (pkt->src_ip == e->orig_dst_ip && pkt->dst_ip == e->orig_src_ip) {
+            *out_dir = CT_DIR_REPLY;
+            return true;
+        }
     }
     return false;
 }
@@ -183,8 +207,9 @@ static ct_entry_t *find_entry(const parsed_packet_t *pkt, ct_dir_t *out_dir, ct_
 {
     if (!g_buckets || g_table_size == 0) return NULL;
 
-    uint16_t s_p = (pkt->ip_proto == 1) ? pkt->icmp_id : pkt->sport;
-    uint16_t d_p = (pkt->ip_proto == 1) ? 0 : pkt->dport;
+    uint16_t s_p = 0;
+    uint16_t d_p = 0;
+    ct_packet_ports(pkt, &s_p, &d_p);
 
     uint32_t b = hash_5tuple(pkt->ip_proto, pkt->src_ip, pkt->dst_ip, s_p, d_p);
     ct_entry_t **curr = &g_buckets[b];
@@ -219,13 +244,8 @@ ct_result_t ct_process_packet(const parsed_packet_t *pkt, ct_action_t *out_act)
         out_act->out_ifaces[k] = -1;
     }
 
-    /* Если контроль состояний отключён или пакет не IPv4/TCP/UDP/ICMP */
+    /* Если контроль состояний отключён или пакет не IPv4 */
     if (!g_cfg.conntrack_enabled || !pkt || pkt->eth_type != 0x0800) {
-        out_act->result = CT_RES_PASS_TO_RULES;
-        return CT_RES_PASS_TO_RULES;
-    }
-
-    if (pkt->ip_proto != 6 && pkt->ip_proto != 17 && pkt->ip_proto != 1) {
         out_act->result = CT_RES_PASS_TO_RULES;
         return CT_RES_PASS_TO_RULES;
     }
@@ -356,21 +376,20 @@ ct_result_t ct_process_packet(const parsed_packet_t *pkt, ct_action_t *out_act)
             }
             e->expire_time = now + g_cfg.tcp_fin_timeout_sec;
         }
-    } else if (pkt->ip_proto == 17) {
-        /* UDP автомат (FR-17) */
-        if (e->state == CT_UDP_UNREPLIED) {
+    } else {
+        /* Единый автомат CONNECTING -> CONNECTED для UDP (FR-17), ICMP (FR-18) и прочих IPv4-протоколов */
+        uint32_t tmo_connecting = (pkt->ip_proto == 1) ? g_cfg.icmp_timeout_sec : g_cfg.udp_timeout_no_reply;
+        uint32_t tmo_connected = (pkt->ip_proto == 1) ? g_cfg.icmp_timeout_sec : g_cfg.udp_timeout_reply;
+        if (e->state == CT_CONNECTING) {
             if (dir == CT_DIR_REPLY) {
-                e->state = CT_UDP_REPLIED;
-                e->expire_time = now + g_cfg.udp_timeout_reply;
+                e->state = CT_CONNECTED;
+                e->expire_time = now + tmo_connected;
             } else {
-                e->expire_time = now + g_cfg.udp_timeout_no_reply;
+                e->expire_time = now + tmo_connecting;
             }
         } else {
-            e->expire_time = now + g_cfg.udp_timeout_reply;
+            e->expire_time = now + tmo_connected;
         }
-    } else if (pkt->ip_proto == 1) {
-        /* ICMP автомат (FR-18) */
-        e->expire_time = now + g_cfg.icmp_timeout_sec;
     }
 
     out_act->result = CT_RES_FORWARD;
@@ -395,8 +414,6 @@ int ct_create_entry(const parsed_packet_t *pkt, const rule_decision_t *dec)
         if (pkt->icmp_type != 8) {
             return -1;
         }
-    } else if (pkt->ip_proto != 17) {
-        return -1; /* Conntrack только для TCP, UDP и ICMP Echo */
     }
 
     /* Проверка, нет ли уже такого соединения */
@@ -421,13 +438,11 @@ int ct_create_entry(const parsed_packet_t *pkt, const rule_decision_t *dec)
     e->server_packets = 0;
     e->server_bytes = 0;
 
-    if (pkt->ip_proto == 1) {
-        e->orig_sport = pkt->icmp_id;
-        e->orig_dport = 0;
-    } else {
-        e->orig_sport = pkt->sport;
-        e->orig_dport = pkt->dport;
-    }
+    uint16_t s_p = 0;
+    uint16_t d_p = 0;
+    ct_packet_ports(pkt, &s_p, &d_p);
+    e->orig_sport = s_p;
+    e->orig_dport = d_p;
 
     e->out_count = dec->out_count;
     for (int k = 0; k < MAX_INTERFACES; k++) {
@@ -440,16 +455,10 @@ int ct_create_entry(const parsed_packet_t *pkt, const rule_decision_t *dec)
     if (pkt->ip_proto == 6) {
         e->state = CT_TCP_SYN_SENT;
         e->expire_time = now + g_cfg.tcp_syn_timeout_sec;
-    } else if (pkt->ip_proto == 17) {
-        e->state = CT_UDP_UNREPLIED;
-        e->expire_time = now + g_cfg.udp_timeout_no_reply;
     } else {
-        e->state = CT_ICMP_REQUEST;
-        e->expire_time = now + g_cfg.icmp_timeout_sec;
+        e->state = CT_CONNECTING;
+        e->expire_time = now + ((pkt->ip_proto == 1) ? g_cfg.icmp_timeout_sec : g_cfg.udp_timeout_no_reply);
     }
-
-    uint16_t s_p = (pkt->ip_proto == 1) ? pkt->icmp_id : pkt->sport;
-    uint16_t d_p = (pkt->ip_proto == 1) ? 0 : pkt->dport;
     uint32_t b = hash_5tuple(pkt->ip_proto, pkt->src_ip, pkt->dst_ip, s_p, d_p);
 
     e->next = g_buckets[b];

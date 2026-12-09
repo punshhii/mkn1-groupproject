@@ -132,7 +132,7 @@ def _initial_state():
              "sport": 40000, "dport": 80, "state": "ESTABLISHED", "in_iface": 0,
              "out_ifaces": [1], "rule_id": 1, "expires_in_sec": 3540},
             {"conn_id": 2, "proto": "udp", "src_ip": "192.168.1.11", "dst_ip": "8.8.8.8",
-             "sport": 53000, "dport": 53, "state": "UDP_REPLIED", "in_iface": 0,
+             "sport": 53000, "dport": 53, "state": "CONNECTED", "in_iface": 0,
              "out_ifaces": [1], "rule_id": 2, "expires_in_sec": 42},
         ],
         "integrity": {

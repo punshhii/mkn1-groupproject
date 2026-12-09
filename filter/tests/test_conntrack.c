@@ -283,7 +283,7 @@ static void test_udp_state_machine(void)
 
     ct_entry_info_t info[2];
     TEST_ASSERT(ct_dump_entries(info, 2) == 1);
-    TEST_ASSERT(info[0].state == CT_UDP_UNREPLIED);
+    TEST_ASSERT(info[0].state == CT_CONNECTING);
 
     /* 2. Обратный UDP пакет */
     parsed_packet_t udp_rev = udp1;
@@ -297,9 +297,9 @@ static void test_udp_state_machine(void)
     TEST_ASSERT(act.out_count == 1);
     TEST_ASSERT(act.out_ifaces[0] == 1);
 
-    /* Состояние перешло в REPLIED */
+    /* Состояние перешло в CONNECTED */
     TEST_ASSERT(ct_dump_entries(info, 2) == 1);
-    TEST_ASSERT(info[0].state == CT_UDP_REPLIED);
+    TEST_ASSERT(info[0].state == CT_CONNECTED);
 
     ct_cleanup();
 }
@@ -342,7 +342,11 @@ static void test_icmp_echo_state_machine(void)
 
     TEST_ASSERT(ct_create_entry(&req, &dec) == 0);
 
-    /* 3. Echo Reply с тем же ID на выходной интерфейс разрешается */
+    ct_entry_info_t info[2];
+    TEST_ASSERT(ct_dump_entries(info, 2) == 1);
+    TEST_ASSERT(info[0].state == CT_CONNECTING);
+
+    /* 3. Echo Reply с тем же ID на выходной интерфейс переводит соединение в CONNECTED */
     parsed_packet_t reply;
     memset(&reply, 0, sizeof(reply));
     reply.in_iface = 2;
@@ -356,6 +360,54 @@ static void test_icmp_echo_state_machine(void)
     TEST_ASSERT(ct_process_packet(&reply, &act) == CT_RES_FORWARD);
     TEST_ASSERT(act.out_count == 1);
     TEST_ASSERT(act.out_ifaces[0] == 1);
+
+    TEST_ASSERT(ct_dump_entries(info, 2) == 1);
+    TEST_ASSERT(info[0].state == CT_CONNECTED);
+
+    ct_cleanup();
+}
+
+static void test_other_proto_state_machine(void)
+{
+    TEST_ASSERT(ct_init() == 0);
+
+    /* 1. Первый пакет прочего IPv4-протокола (например GRE = 47) -> CONNECTING */
+    parsed_packet_t pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.in_iface = 1;
+    pkt.eth_type = 0x0800;
+    pkt.ip_proto = 47;
+    pkt.src_ip = 0x0A000010U;
+    pkt.dst_ip = 0xC0A80110U;
+
+    ct_action_t act;
+    TEST_ASSERT(ct_process_packet(&pkt, &act) == CT_RES_PASS_TO_RULES);
+
+    rule_decision_t dec;
+    memset(&dec, 0, sizeof(dec));
+    dec.verdict = RULE_MATCH_ACCEPT;
+    dec.rule_id = 60;
+    dec.out_count = 1;
+    dec.out_ifaces[0] = 2;
+
+    TEST_ASSERT(ct_create_entry(&pkt, &dec) == 0);
+
+    ct_entry_info_t info[2];
+    TEST_ASSERT(ct_dump_entries(info, 2) == 1);
+    TEST_ASSERT(info[0].state == CT_CONNECTING);
+
+    /* 2. Ответный пакет от сервера к клиенту -> CONNECTED */
+    parsed_packet_t rev = pkt;
+    rev.in_iface = 2;
+    rev.src_ip = pkt.dst_ip;
+    rev.dst_ip = pkt.src_ip;
+
+    TEST_ASSERT(ct_process_packet(&rev, &act) == CT_RES_FORWARD);
+    TEST_ASSERT(act.out_count == 1);
+    TEST_ASSERT(act.out_ifaces[0] == 1);
+
+    TEST_ASSERT(ct_dump_entries(info, 2) == 1);
+    TEST_ASSERT(info[0].state == CT_CONNECTED);
 
     ct_cleanup();
 }
@@ -456,6 +508,7 @@ int main(void)
     test_interface_verification();
     test_udp_state_machine();
     test_icmp_echo_state_machine();
+    test_other_proto_state_machine();
     test_timeouts_and_purges();
     test_disable_and_clear();
 
