@@ -356,21 +356,18 @@ ct_result_t ct_process_packet(const parsed_packet_t *pkt, ct_action_t *out_act)
             }
             e->expire_time = now + g_cfg.tcp_fin_timeout_sec;
         }
-    } else if (pkt->ip_proto == 17) {
-        /* UDP автомат (FR-17) */
-        if (e->state == CT_UDP_UNREPLIED) {
-            if (dir == CT_DIR_REPLY) {
-                e->state = CT_UDP_REPLIED;
-                e->expire_time = now + g_cfg.udp_timeout_reply;
-            } else {
-                e->expire_time = now + g_cfg.udp_timeout_no_reply;
-            }
-        } else {
-            e->expire_time = now + g_cfg.udp_timeout_reply;
+    } else {
+        /* UDP (FR-17) и ICMP Echo (FR-18): общий автомат обмена.
+         * CONNECTING — прошёл только пакет клиента; первый ответ сервера -> CONNECTED. */
+        if (e->state == CT_CONNECTING && dir == CT_DIR_REPLY) {
+            e->state = CT_CONNECTED;
         }
-    } else if (pkt->ip_proto == 1) {
-        /* ICMP автомат (FR-18) */
-        e->expire_time = now + g_cfg.icmp_timeout_sec;
+        if (pkt->ip_proto == 17) {
+            e->expire_time = now + (e->state == CT_CONNECTED ? g_cfg.udp_timeout_reply
+                                                             : g_cfg.udp_timeout_no_reply);
+        } else {
+            e->expire_time = now + g_cfg.icmp_timeout_sec;
+        }
     }
 
     out_act->result = CT_RES_FORWARD;
@@ -440,12 +437,11 @@ int ct_create_entry(const parsed_packet_t *pkt, const rule_decision_t *dec)
     if (pkt->ip_proto == 6) {
         e->state = CT_TCP_SYN_SENT;
         e->expire_time = now + g_cfg.tcp_syn_timeout_sec;
-    } else if (pkt->ip_proto == 17) {
-        e->state = CT_UDP_UNREPLIED;
-        e->expire_time = now + g_cfg.udp_timeout_no_reply;
     } else {
-        e->state = CT_ICMP_REQUEST;
-        e->expire_time = now + g_cfg.icmp_timeout_sec;
+        /* UDP и ICMP Echo: пакет клиента прошёл, ответа ещё не было */
+        e->state = CT_CONNECTING;
+        e->expire_time = now + (pkt->ip_proto == 17 ? g_cfg.udp_timeout_no_reply
+                                                    : g_cfg.icmp_timeout_sec);
     }
 
     uint16_t s_p = (pkt->ip_proto == 1) ? pkt->icmp_id : pkt->sport;

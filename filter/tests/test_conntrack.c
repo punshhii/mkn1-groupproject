@@ -283,7 +283,12 @@ static void test_udp_state_machine(void)
 
     ct_entry_info_t info[2];
     TEST_ASSERT(ct_dump_entries(info, 2) == 1);
-    TEST_ASSERT(info[0].state == CT_UDP_UNREPLIED);
+    TEST_ASSERT(info[0].state == CT_CONNECTING);
+
+    /* 1a. Повторный пакет клиента без ответа: состояние не меняется */
+    TEST_ASSERT(ct_process_packet(&udp1, &act) == CT_RES_FORWARD);
+    TEST_ASSERT(ct_dump_entries(info, 2) == 1);
+    TEST_ASSERT(info[0].state == CT_CONNECTING);
 
     /* 2. Обратный UDP пакет */
     parsed_packet_t udp_rev = udp1;
@@ -297,9 +302,14 @@ static void test_udp_state_machine(void)
     TEST_ASSERT(act.out_count == 1);
     TEST_ASSERT(act.out_ifaces[0] == 1);
 
-    /* Состояние перешло в REPLIED */
+    /* Был ответ сервера: состояние перешло в CONNECTED */
     TEST_ASSERT(ct_dump_entries(info, 2) == 1);
-    TEST_ASSERT(info[0].state == CT_UDP_REPLIED);
+    TEST_ASSERT(info[0].state == CT_CONNECTED);
+
+    /* 3. Дальнейшие пакеты клиента оставляют CONNECTED */
+    TEST_ASSERT(ct_process_packet(&udp1, &act) == CT_RES_FORWARD);
+    TEST_ASSERT(ct_dump_entries(info, 2) == 1);
+    TEST_ASSERT(info[0].state == CT_CONNECTED);
 
     ct_cleanup();
 }
@@ -342,6 +352,11 @@ static void test_icmp_echo_state_machine(void)
 
     TEST_ASSERT(ct_create_entry(&req, &dec) == 0);
 
+    /* Прошёл только Echo Request: CONNECTING */
+    ct_entry_info_t info[2];
+    TEST_ASSERT(ct_dump_entries(info, 2) == 1);
+    TEST_ASSERT(info[0].state == CT_CONNECTING);
+
     /* 3. Echo Reply с тем же ID на выходной интерфейс разрешается */
     parsed_packet_t reply;
     memset(&reply, 0, sizeof(reply));
@@ -356,6 +371,13 @@ static void test_icmp_echo_state_machine(void)
     TEST_ASSERT(ct_process_packet(&reply, &act) == CT_RES_FORWARD);
     TEST_ASSERT(act.out_count == 1);
     TEST_ASSERT(act.out_ifaces[0] == 1);
+
+    /* Был ответ: CONNECTED; следующий Echo Request той же серии его не сбрасывает */
+    TEST_ASSERT(ct_dump_entries(info, 2) == 1);
+    TEST_ASSERT(info[0].state == CT_CONNECTED);
+    TEST_ASSERT(ct_process_packet(&req, &act) == CT_RES_FORWARD);
+    TEST_ASSERT(ct_dump_entries(info, 2) == 1);
+    TEST_ASSERT(info[0].state == CT_CONNECTED);
 
     ct_cleanup();
 }
