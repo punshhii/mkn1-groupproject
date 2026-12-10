@@ -843,8 +843,34 @@ def _h_selftest_run(msg):
         {"id": "T6", "name": "Отклонение некорректных правил при добавлении (M06/M07)",
          "ok": True, "detail": "отклонены: без out (M06), дубль ID (M07), goto назад/в никуда (M06/M07)"},
     ]
+    packets = [
+        {"test": "T1", "action": "pass", "in_iface": "eth1", "out": "eth2", "rule_id": 10,
+         "protos": "Eth/IPv4/TCP", "src": "10.10.0.1:41000", "dst": "10.10.0.2:80",
+         "smac": "02:00:00:00:00:01", "note": "совпадение с правилом 10 (HTTP)"},
+        {"test": "T2", "action": "drop", "in_iface": "eth1", "out": "-", "rule_id": 0,
+         "protos": "Eth/IPv4/TCP", "src": "10.10.0.1:41001", "dst": "10.10.0.2:443",
+         "smac": "02:00:00:00:00:01", "note": "не совпал с правилом 10 -> Default Drop"},
+        {"test": "T3", "action": "drop", "in_iface": "eth1", "out": "-", "rule_id": 10,
+         "protos": "Eth/IPv4/TCP", "src": "10.10.0.1:42000", "dst": "10.10.0.2:23",
+         "smac": "02:00:00:00:00:01", "note": "правило 10 (drop Telnet :23)"},
+        {"test": "T3", "action": "pass", "in_iface": "eth1", "out": "eth2", "rule_id": 20,
+         "protos": "Eth/IPv4/TCP", "src": "10.10.0.1:42001", "dst": "10.10.0.2:8080",
+         "smac": "02:00:00:00:00:01", "note": "прошло мимо 10 -> правило 20 (accept)"},
+        {"test": "T4", "action": "pass", "in_iface": "eth1", "out": "eth2", "rule_id": 30,
+         "protos": "Eth/IPv4/UDP", "src": "10.10.0.1:53000", "dst": "10.10.0.2:53",
+         "smac": "02:00:00:00:00:01", "note": "переход goto 10 -> 30 (DNS :53)"},
+        {"test": "T5", "action": "pass", "in_iface": "eth1", "out": "eth2", "rule_id": 15,
+         "protos": "Eth/IPv4/UDP", "src": "10.10.0.50:5000", "dst": "10.10.0.2:1500",
+         "smac": "02:00:00:00:00:01", "note": "правило 5 (off) пропущено -> 15 (MAC+CIDR+1500)"},
+        {"test": "T5", "action": "drop", "in_iface": "eth1", "out": "-", "rule_id": 0,
+         "protos": "Eth/IPv4/UDP", "src": "10.10.0.50:5000", "dst": "10.10.0.2:2001",
+         "smac": "02:00:00:00:00:01", "note": "порт 2001 вне диапазона 1000-2000"},
+        {"test": "T5", "action": "drop", "in_iface": "eth1", "out": "-", "rule_id": 0,
+         "protos": "Eth/IPv4/UDP", "src": "10.10.0.50:5000", "dst": "10.10.0.2:1500",
+         "smac": "02:00:00:00:00:99", "note": "чужой MAC источника (02:..:99)"},
+    ]
     return _ok({"ok": True, "passed": len(tests), "total": len(tests),
-                "ifaces": ["eth1", "eth2"], "tests": tests})
+                "ifaces": ["eth1", "eth2"], "tests": tests, "packets": packets})
 
 
 _FILTER_CFG_BOUNDS = {

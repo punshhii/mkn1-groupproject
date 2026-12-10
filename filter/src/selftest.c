@@ -18,8 +18,11 @@
 #include <string.h>
 
 #include "io.h"
+#include "net_utils.h"
 #include "parser.h"
 #include "rules.h"
+
+#define ST_MAX_PACKETS 32
 
 typedef struct {
     const char *id;
@@ -29,11 +32,93 @@ typedef struct {
 } st_result_t;
 
 typedef struct {
+    const char *test_id;
+    const char *note;
+    char        action[8];
+    char        in_iface[MAX_IFACE_NAME];
+    char        out_ifaces[64];
+    uint16_t    rule_id;
+    char        protos[24];
+    char        src[32];
+    char        dst[32];
+    char        smac[20];
+} st_packet_rec_t;
+
+typedef struct {
+    st_packet_rec_t items[ST_MAX_PACKETS];
+    size_t          count;
+} st_packet_log_t;
+
+typedef struct {
     int8_t in_idx;
     int8_t out_idx;
     int8_t mgmt_idx;
     bool   same_iface_mode;
 } st_ifaces_t;
+
+static void iface_name_or_fallback(int8_t idx, char *buf, size_t sz) {
+    const char *name = (idx >= 0) ? io_get_iface_name(idx) : NULL;
+    if (name && *name) {
+        snprintf(buf, sz, "%s", name);
+    } else if (idx >= 0) {
+        snprintf(buf, sz, "if%d", idx);
+    } else {
+        snprintf(buf, sz, "-");
+    }
+}
+
+static void record_test_packet(st_packet_log_t *log, const char *test_id, const char *note,
+                               const parsed_packet_t *pkt, const rule_decision_t *dec) {
+    if (!log || log->count >= ST_MAX_PACKETS || !pkt || !dec) return;
+    st_packet_rec_t *rec = &log->items[log->count++];
+    memset(rec, 0, sizeof(*rec));
+    rec->test_id = test_id;
+    rec->note = note ? note : "";
+    snprintf(rec->action, sizeof(rec->action), "%s",
+             dec->verdict == RULE_MATCH_ACCEPT ? "pass" : "drop");
+    iface_name_or_fallback(pkt->in_iface, rec->in_iface, sizeof(rec->in_iface));
+
+    if (dec->verdict == RULE_MATCH_ACCEPT && dec->out_count > 0) {
+        size_t pos = 0;
+        for (uint8_t i = 0; i < dec->out_count && pos + 2 < sizeof(rec->out_ifaces); ++i) {
+            if (dec->out_ifaces[i] < 0) continue;
+            char oname[MAX_IFACE_NAME];
+            iface_name_or_fallback(dec->out_ifaces[i], oname, sizeof(oname));
+            int w = snprintf(rec->out_ifaces + pos, sizeof(rec->out_ifaces) - pos,
+                             "%s%s", (pos > 0) ? "," : "", oname);
+            if (w > 0) pos += (size_t)w;
+        }
+        if (pos == 0) snprintf(rec->out_ifaces, sizeof(rec->out_ifaces), "-");
+    } else {
+        snprintf(rec->out_ifaces, sizeof(rec->out_ifaces), "-");
+    }
+
+    rec->rule_id = dec->rule_id;
+
+    if (pkt->eth_proto == ETH_PROTO_ARP) {
+        snprintf(rec->protos, sizeof(rec->protos), "Eth/ARP");
+    } else if (pkt->ip_proto == 6) {
+        snprintf(rec->protos, sizeof(rec->protos), "Eth/IPv4/TCP");
+    } else if (pkt->ip_proto == 17) {
+        snprintf(rec->protos, sizeof(rec->protos), "Eth/IPv4/UDP");
+    } else if (pkt->ip_proto == 1) {
+        snprintf(rec->protos, sizeof(rec->protos), "Eth/IPv4/ICMP");
+    } else {
+        snprintf(rec->protos, sizeof(rec->protos), "Eth/IPv4/ip/%u", pkt->ip_proto);
+    }
+
+    char sip[16], dip[16];
+    ip_to_str(pkt->src_ip, sip, sizeof(sip));
+    ip_to_str(pkt->dst_ip, dip, sizeof(dip));
+    if (pkt->ip_proto == 6 || pkt->ip_proto == 17) {
+        snprintf(rec->src, sizeof(rec->src), "%s:%u", sip, pkt->sport);
+        snprintf(rec->dst, sizeof(rec->dst), "%s:%u", dip, pkt->dport);
+    } else {
+        snprintf(rec->src, sizeof(rec->src), "%s", sip);
+        snprintf(rec->dst, sizeof(rec->dst), "%s", dip);
+    }
+    mac_to_str(pkt->smac, rec->smac, sizeof(rec->smac));
+}
 
 static void pick_test_ifaces(st_ifaces_t *ctx) {
     memset(ctx, 0, sizeof(*ctx));
@@ -171,7 +256,7 @@ static int parse_test_packet(const uint8_t smac[6], const uint8_t dmac[6],
     return (parse_frame(frame, (unsigned)len, in_idx, out) == PARSE_OK) ? 0 : -1;
 }
 
-static void run_t1_add_and_match_accept(const st_ifaces_t *ctx, st_result_t *r) {
+static void run_t1_add_and_match_accept(const st_ifaces_t *ctx, st_result_t *r, st_packet_log_t *log) {
     r->id = "T1";
     r->name = "Добавление правила accept и совпадение по in/IP/порту";
 
@@ -210,6 +295,8 @@ static void run_t1_add_and_match_accept(const st_ifaces_t *ctx, st_result_t *r) 
 
     rule_decision_t dec;
     rules_match(&pkt, &dec);
+    record_test_packet(log, "T1", "совпадение с правилом 10 (HTTP)", &pkt, &dec);
+
     cnt = rules_get_active(active, 4);
     if (dec.verdict != RULE_MATCH_ACCEPT || dec.rule_id != 10 ||
         dec.out_count != 1 || dec.out_ifaces[0] != ctx->out_idx ||
@@ -226,7 +313,7 @@ static void run_t1_add_and_match_accept(const st_ifaces_t *ctx, st_result_t *r) 
     snprintf(r->detail, sizeof(r->detail), "правило 10 добавлено и сработало (ACCEPT, out=%d, hits=1)", ctx->out_idx);
 }
 
-static void run_t2_default_drop_mismatch(const st_ifaces_t *ctx, st_result_t *r) {
+static void run_t2_default_drop_mismatch(const st_ifaces_t *ctx, st_result_t *r, st_packet_log_t *log) {
     r->id = "T2";
     r->name = "Несоответствие правилу и политика по умолчанию (Default Drop)";
 
@@ -241,6 +328,8 @@ static void run_t2_default_drop_mismatch(const st_ifaces_t *ctx, st_result_t *r)
 
     rule_decision_t dec;
     rules_match(&pkt, &dec);
+    record_test_packet(log, "T2", "не совпал с правилом 10 -> Default Drop", &pkt, &dec);
+
     rule_t active[4];
     uint32_t cnt = rules_get_active(active, 4);
     if (dec.verdict != RULE_MATCH_DEFAULT_DROP || dec.rule_id != 0 || cnt != 1 || active[0].hits != 1) {
@@ -255,7 +344,7 @@ static void run_t2_default_drop_mismatch(const st_ifaces_t *ctx, st_result_t *r)
     snprintf(r->detail, sizeof(r->detail), "TCP :443 не совпал с правилом 10 -> Default Drop (rule=0)");
 }
 
-static void run_t3_priority_and_drop(const st_ifaces_t *ctx, st_result_t *r) {
+static void run_t3_priority_and_drop(const st_ifaces_t *ctx, st_result_t *r, st_packet_log_t *log) {
     r->id = "T3";
     r->name = "Приоритет правил (first-match) и действие drop";
 
@@ -283,6 +372,9 @@ static void run_t3_priority_and_drop(const st_ifaces_t *ctx, st_result_t *r) {
     rule_decision_t d1, d2;
     rules_match(&p_telnet, &d1);
     rules_match(&p_http, &d2);
+    record_test_packet(log, "T3", "правило 10 (drop Telnet :23)", &p_telnet, &d1);
+    record_test_packet(log, "T3", "прошло мимо 10 -> правило 20 (accept)", &p_http, &d2);
+
     if (d1.verdict != RULE_MATCH_DROP || d1.rule_id != 10 ||
         d2.verdict != RULE_MATCH_ACCEPT || d2.rule_id != 20) {
         snprintf(r->detail, sizeof(r->detail),
@@ -296,7 +388,7 @@ static void run_t3_priority_and_drop(const st_ifaces_t *ctx, st_result_t *r) {
     snprintf(r->detail, sizeof(r->detail), "TCP :23 -> DROP (10), TCP :8080 -> ACCEPT (20)");
 }
 
-static void run_t4_goto_chain(const st_ifaces_t *ctx, st_result_t *r) {
+static void run_t4_goto_chain(const st_ifaces_t *ctx, st_result_t *r, st_packet_log_t *log) {
     r->id = "T4";
     r->name = "Переход по правилу (action=goto)";
 
@@ -323,6 +415,7 @@ static void run_t4_goto_chain(const st_ifaces_t *ctx, st_result_t *r) {
 
     rule_decision_t dec;
     rules_match(&pkt, &dec);
+    record_test_packet(log, "T4", "переход goto 10 -> 30 (DNS :53)", &pkt, &dec);
 
     rule_t active[4];
     uint32_t cnt = rules_get_active(active, 4);
@@ -339,7 +432,7 @@ static void run_t4_goto_chain(const st_ifaces_t *ctx, st_result_t *r) {
     snprintf(r->detail, sizeof(r->detail), "переход 10 -> 30 выполнен (правило 20 пропущено, hits 1/0/1)");
 }
 
-static void run_t5_disabled_cidr_range_mac(const st_ifaces_t *ctx, st_result_t *r) {
+static void run_t5_disabled_cidr_range_mac(const st_ifaces_t *ctx, st_result_t *r, st_packet_log_t *log) {
     r->id = "T5";
     r->name = "Неактивное правило, MAC, CIDR и диапазон портов";
 
@@ -372,6 +465,10 @@ static void run_t5_disabled_cidr_range_mac(const st_ifaces_t *ctx, st_result_t *
     rules_match(&p_ok, &d_ok);
     rules_match(&p_bad_port, &d_port);
     rules_match(&p_bad_mac, &d_mac);
+    record_test_packet(log, "T5", "правило 5 (off) пропущено -> 15 (MAC+CIDR+1500)", &p_ok, &d_ok);
+    record_test_packet(log, "T5", "порт 2001 вне диапазона 1000-2000", &p_bad_port, &d_port);
+    record_test_packet(log, "T5", "чужой MAC источника (02:..:99)", &p_bad_mac, &d_mac);
+
     if (d_ok.verdict != RULE_MATCH_ACCEPT || d_ok.rule_id != 15 ||
         d_port.verdict != RULE_MATCH_DEFAULT_DROP ||
         d_mac.verdict != RULE_MATCH_DEFAULT_DROP) {
@@ -459,7 +556,7 @@ int selftest_run_all(json_buf_t *res_pl) {
         json_buf_append(res_pl,
             "{\"ok\":false,\"passed\":0,\"total\":6,\"ifaces\":[],\"tests\":[{"
             "\"id\":\"T0\",\"name\":\"Проверка интерфейсов стенда\",\"ok\":false,"
-            "\"detail\":\"Недостаточно фильтрующих интерфейсов (нужно минимум 2 не-управляющих порта)\"}]}");
+            "\"detail\":\"Недостаточно фильтрующих интерфейсов (нужно минимум 2 не-управляющих порта)\"}],\"packets\":[]}");
         return 0;
     }
 
@@ -472,19 +569,21 @@ int selftest_run_all(json_buf_t *res_pl) {
 
     st_result_t results[6];
     memset(results, 0, sizeof(results));
+    st_packet_log_t pkt_log;
+    memset(&pkt_log, 0, sizeof(pkt_log));
 
-    run_t1_add_and_match_accept(&ctx, &results[0]);
+    run_t1_add_and_match_accept(&ctx, &results[0], &pkt_log);
     if (results[0].ok) {
-        run_t2_default_drop_mismatch(&ctx, &results[1]);
+        run_t2_default_drop_mismatch(&ctx, &results[1], &pkt_log);
     } else {
         results[1].id = "T2";
         results[1].name = "Несоответствие правилу и политика по умолчанию (Default Drop)";
         results[1].ok = false;
         snprintf(results[1].detail, sizeof(results[1].detail), "пропущен из-за ошибки T1");
     }
-    run_t3_priority_and_drop(&ctx, &results[2]);
-    run_t4_goto_chain(&ctx, &results[3]);
-    run_t5_disabled_cidr_range_mac(&ctx, &results[4]);
+    run_t3_priority_and_drop(&ctx, &results[2], &pkt_log);
+    run_t4_goto_chain(&ctx, &results[3], &pkt_log);
+    run_t5_disabled_cidr_range_mac(&ctx, &results[4], &pkt_log);
     run_t6_reject_invalid_rules(&ctx, &results[5]);
 
     /* Гарантированный откат рабочей политики без сброса hits и conntrack */
@@ -499,20 +598,12 @@ int selftest_run_all(json_buf_t *res_pl) {
     }
     bool all_ok = (passed == total);
 
-    const char *in_name = io_get_iface_name(ctx.in_idx);
-    const char *out_name = io_get_iface_name(ctx.out_idx);
-    char in_fallback[16], out_fallback[16];
-    if (!in_name || !*in_name) {
-        snprintf(in_fallback, sizeof(in_fallback), "if%d", ctx.in_idx);
-        in_name = in_fallback;
-    }
-    if (!out_name || !*out_name) {
-        snprintf(out_fallback, sizeof(out_fallback), "if%d", ctx.out_idx);
-        out_name = out_fallback;
-    }
+    char in_name[MAX_IFACE_NAME], out_name[MAX_IFACE_NAME];
+    iface_name_or_fallback(ctx.in_idx, in_name, sizeof(in_name));
+    iface_name_or_fallback(ctx.out_idx, out_name, sizeof(out_name));
 
-    fprintf(stderr, "fw-filter: selftest %d/%d passed (%s -> %s)\n",
-            passed, total, in_name, out_name);
+    fprintf(stderr, "fw-filter: selftest %d/%d passed (%s -> %s, packets=%zu)\n",
+            passed, total, in_name, out_name, pkt_log.count);
 
     json_buf_printf(res_pl, "{\"ok\":%s,\"passed\":%d,\"total\":%d,\"ifaces\":[",
                     all_ok ? "true" : "false", passed, total);
@@ -528,6 +619,30 @@ int selftest_run_all(json_buf_t *res_pl) {
         json_buf_append_escaped(res_pl, results[i].name);
         json_buf_printf(res_pl, ",\"ok\":%s,\"detail\":", results[i].ok ? "true" : "false");
         json_buf_append_escaped(res_pl, results[i].detail);
+        json_buf_append(res_pl, "}");
+    }
+    json_buf_append(res_pl, "],\"packets\":[");
+    for (size_t i = 0; i < pkt_log.count; ++i) {
+        const st_packet_rec_t *p = &pkt_log.items[i];
+        if (i > 0) json_buf_append(res_pl, ",");
+        json_buf_append(res_pl, "{\"test\":");
+        json_buf_append_escaped(res_pl, p->test_id);
+        json_buf_append(res_pl, ",\"action\":");
+        json_buf_append_escaped(res_pl, p->action);
+        json_buf_append(res_pl, ",\"in_iface\":");
+        json_buf_append_escaped(res_pl, p->in_iface);
+        json_buf_append(res_pl, ",\"out\":");
+        json_buf_append_escaped(res_pl, p->out_ifaces);
+        json_buf_printf(res_pl, ",\"rule_id\":%u,\"protos\":", p->rule_id);
+        json_buf_append_escaped(res_pl, p->protos);
+        json_buf_append(res_pl, ",\"src\":");
+        json_buf_append_escaped(res_pl, p->src);
+        json_buf_append(res_pl, ",\"dst\":");
+        json_buf_append_escaped(res_pl, p->dst);
+        json_buf_append(res_pl, ",\"smac\":");
+        json_buf_append_escaped(res_pl, p->smac);
+        json_buf_append(res_pl, ",\"note\":");
+        json_buf_append_escaped(res_pl, p->note);
         json_buf_append(res_pl, "}");
     }
     json_buf_append(res_pl, "]}");

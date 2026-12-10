@@ -480,6 +480,7 @@ class ExtendedCommandsTest(_Stand):
 
     def test_sys_selftest_permissions_and_output(self):
         rw = self.login()
+        before_pkts = list(mock_core._state["packets"])
         r = self.run_cmd("sys selftest", rw)
         self.assertFalse(r.error)
         out = r.render()
@@ -487,6 +488,11 @@ class ExtendedCommandsTest(_Stand):
             self.assertIn(tid, out)
         self.assertIn("PASS", out)
         self.assertIn("6/6", out)
+        self.assertIn("Проверенные пакеты", out)
+        self.assertIn("10.10.0.1:41000", out)
+        self.assertIn("10.10.0.2:80", out)
+        self.assertIn("Eth/IPv4/TCP", out)
+        self.assertEqual(mock_core._state["packets"], before_pkts)  # в журнал пакетов не пишутся
         self.assertGreaterEqual(len(self.cli_events("E42")), 1)
 
         ro = self.login("viewer", "viewer123")

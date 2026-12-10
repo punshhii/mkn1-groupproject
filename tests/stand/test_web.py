@@ -476,6 +476,11 @@ class WebTest(unittest.TestCase):
         for tid in ("T1", "T2", "T3", "T4", "T5", "T6"):
             self.assertIn(tid, page)
         self.assertIn("PASS", page)
+        self.assertIn("Проверенные пакеты", page)
+        self.assertIn("10.10.0.1:41000", page)
+        self.assertIn("10.10.0.2:80", page)
+        self.assertIn("Eth/IPv4/TCP", page)
+        self.assertIn("02:00:00:00:00:99", page)
         self.assertTrue(_wait(lambda: [e for e in mock_core.events("E42") if e.get("source") == "web"]))
 
 

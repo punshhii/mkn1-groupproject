@@ -753,24 +753,6 @@ function fw_section_body(FwApi $api, string $page, array $s, array $mode, string
     };
 
     if ($page === 'status') {
-        $html .= '<h2>Автотесты правил фильтрации</h2>';
-        if ($actions) {
-            $html .= '<div class="box">'
-                   . fw_form('system', 'sys_selftest', [], 'Запустить автотесты', $csrf)
-                   . '</div>';
-        }
-        $stRes = $_SESSION['fw_selftest'] ?? null;
-        if (is_array($stRes) && !empty($stRes['tests']) && is_array($stRes['tests'])) {
-            $stRows = array_map(fn($t) => [
-                'id' => $t['id'] ?? '?',
-                'name' => $t['name'] ?? '',
-                'status' => !empty($t['ok']) ? 'PASS' : 'FAIL',
-                'detail' => $t['detail'] ?? '',
-            ], $stRes['tests']);
-            $html .= fw_table(['id' => 'Тест', 'name' => 'Проверка', 'status' => 'Результат', 'detail' => 'Подробности'],
-                              $stRows);
-        }
-
         $integrity = fw_try(fn() => $api->call('integrityd', 'integrity.status'), $err);
         $st = fw_try(fn() => $api->call('filter', 'state.status'), $err);
         $rules = fw_try(fn() => $api->call('filter', 'rule.get'), $err);
@@ -1176,6 +1158,26 @@ function fw_section_body(FwApi $api, string $page, array $s, array $mode, string
             ], $stRes['tests']);
             $html .= fw_table(['id' => 'Тест', 'name' => 'Проверка', 'status' => 'Результат', 'detail' => 'Подробности'],
                               $stRows);
+            $pktList = is_array($stRes['packets'] ?? null) ? $stRes['packets'] : [];
+            if ($pktList !== []) {
+                $pktRows = array_map(fn($p) => [
+                    'test' => $p['test'] ?? '?',
+                    'action' => $p['action'] ?? '-',
+                    'in' => $p['in_iface'] ?? '-',
+                    'out' => $p['out'] ?? '-',
+                    'rule' => !empty($p['rule_id']) ? $p['rule_id'] : '-',
+                    'protos' => $p['protos'] ?? '-',
+                    'src' => $p['src'] ?? '-',
+                    'dst' => $p['dst'] ?? '-',
+                    'smac' => $p['smac'] ?? '-',
+                    'note' => $p['note'] ?? '',
+                ], $pktList);
+                $html .= '<h3>Проверенные пакеты (в журнал не записываются)</h3>'
+                       . fw_table(['test' => 'Тест', 'action' => 'Действие', 'in' => 'Вход',
+                                   'out' => 'Выход', 'rule' => 'Правило', 'protos' => 'Протокол',
+                                   'src' => 'Источник', 'dst' => 'Назначение', 'smac' => 'MAC ист.',
+                                   'note' => 'Примечание'], $pktRows);
+            }
         }
 
         $integrity = fw_try(fn() => $api->call('integrityd', 'integrity.status'), $err);

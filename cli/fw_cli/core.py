@@ -927,12 +927,38 @@ class Core:
         summary = "Автотесты: %s/%s пройдено (порты: %s)" % (passed, total, ifaces)
         self.event("E42", sess, cmd.name, "ok" if ok else "fail",
                    passed=passed, total=total, details=summary)
-        return Result(
-            columns=[("id", "Тест"), ("name", "Проверка"), ("status", "Результат"), ("detail", "Подробности")],
-            rows=rows,
-            footer=summary,
-            error=not ok,
-        )
+
+        parts = [
+            formatter.table(
+                [("id", "Тест"), ("name", "Проверка"), ("status", "Результат"), ("detail", "Подробности")],
+                rows,
+            ),
+            summary,
+        ]
+        packets = res.get("packets") or []
+        if packets:
+            pkt_rows = [{
+                "test": p.get("test", "?"),
+                "action": p.get("action", "-"),
+                "in_iface": p.get("in_iface", "-"),
+                "out": p.get("out", "-"),
+                "rule": p.get("rule_id") or "-",
+                "protos": p.get("protos", "-"),
+                "src": p.get("src", "-"),
+                "dst": p.get("dst", "-"),
+                "smac": p.get("smac", "-"),
+                "note": p.get("note", ""),
+            } for p in packets]
+            parts.append("")
+            parts.append("Проверенные пакеты (в журнал не записываются):")
+            parts.append(formatter.table(
+                [("test", "Тест"), ("action", "Действие"), ("in_iface", "Вход"),
+                 ("out", "Выход"), ("rule", "Правило"), ("protos", "Протокол"),
+                 ("src", "Источник"), ("dst", "Назначение"), ("smac", "MAC ист."),
+                 ("note", "Примечание")],
+                pkt_rows,
+            ))
+        return Result(text="\n".join(parts), error=not ok)
 
     @staticmethod
     def _format_integrity(res):

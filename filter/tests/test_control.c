@@ -524,6 +524,15 @@ static void test_selftest_run_and_preserve_rules(void) {
     TEST_ASSERT(json_obj_get_int(pl, "passed", 0) == 6);
     const json_value_t *tests_arr = json_obj_get(pl, "tests");
     TEST_ASSERT(tests_arr != NULL && json_arr_len(tests_arr) == 6);
+    const json_value_t *pkts_arr = json_obj_get(pl, "packets");
+    TEST_ASSERT(pkts_arr != NULL && json_arr_len(pkts_arr) == 8);
+    const json_value_t *p0 = json_arr_get(pkts_arr, 0);
+    TEST_ASSERT(p0 != NULL);
+    TEST_ASSERT(strcmp(json_obj_get_str(p0, "test", ""), "T1") == 0);
+    TEST_ASSERT(strcmp(json_obj_get_str(p0, "action", ""), "pass") == 0);
+    TEST_ASSERT(strcmp(json_obj_get_str(p0, "protos", ""), "Eth/IPv4/TCP") == 0);
+    TEST_ASSERT(strcmp(json_obj_get_str(p0, "src", ""), "10.10.0.1:41000") == 0);
+    TEST_ASSERT(strcmp(json_obj_get_str(p0, "dst", ""), "10.10.0.2:80") == 0);
     json_free(vresp);
     free(resp);
 
