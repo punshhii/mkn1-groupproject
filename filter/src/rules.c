@@ -506,3 +506,37 @@ uint32_t rules_get_count(void)
     rule_table_t *tbl = atomic_load(&g_active_table);
     return tbl ? tbl->count : 0;
 }
+
+int rules_snapshot_save(rule_t **out_rules, uint32_t *out_count)
+{
+    if (!out_rules || !out_count) return -1;
+    *out_rules = NULL;
+    *out_count = 0;
+
+    rule_table_t *tbl = atomic_load(&g_active_table);
+    if (!tbl || tbl->count == 0) {
+        return 0;
+    }
+
+    rule_t *copy = malloc((size_t)tbl->count * sizeof(rule_t));
+    if (!copy) return -1;
+    memcpy(copy, tbl->rules, (size_t)tbl->count * sizeof(rule_t));
+    *out_rules = copy;
+    *out_count = tbl->count;
+    return 0;
+}
+
+int rules_snapshot_restore(const rule_t *rules, uint32_t count)
+{
+    if (count > 0 && !rules) return -1;
+    rule_table_t *tbl = table_alloc(count);
+    if (!tbl) return -1;
+
+    if (count > 0) {
+        memcpy(tbl->rules, rules, (size_t)count * sizeof(rule_t));
+    }
+
+    rule_table_t *prev = atomic_exchange(&g_active_table, tbl);
+    table_free(prev);
+    return 0;
+}

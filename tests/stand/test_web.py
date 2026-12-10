@@ -467,6 +467,17 @@ class WebTest(unittest.TestCase):
         self.assertIn("Операция выполнена", self.b.post("?page=system", action="integrity_restore", file="all"))
         self.assertTrue(_wait(lambda: "Штатный" in self.b.get("?page=system")))
 
+    def test_system_selftest_button(self):
+        self.b.login()
+        page = self.b.get("?page=system")
+        self.assertIn("Запустить автотесты", page)
+        page = self.b.post("?page=system", action="sys_selftest")
+        self.assertIn("Автотесты: 6/6 пройдено", page)
+        for tid in ("T1", "T2", "T3", "T4", "T5", "T6"):
+            self.assertIn(tid, page)
+        self.assertIn("PASS", page)
+        self.assertTrue(_wait(lambda: [e for e in mock_core.events("E42") if e.get("source") == "web"]))
+
 
 if __name__ == "__main__":
     unittest.main()

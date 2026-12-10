@@ -22,6 +22,7 @@
 #include "net_utils.h"
 #include "pktlog_client.h"
 #include "rules.h"
+#include "selftest.h"
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
@@ -581,6 +582,15 @@ static int handle_config_set(const json_value_t *payload, json_buf_t *res_pl,
     return handle_config_get(res_pl);
 }
 
+static int handle_selftest_run(json_buf_t *res_pl, const char **err_code, const char **err_msg) {
+    if (selftest_run_all(res_pl) != 0) {
+        *err_code = "M16";
+        *err_msg = "Ошибка выполнения встроенных автотестов фильтрации";
+        return -1;
+    }
+    return 0;
+}
+
 /* -------------------------------------------------------------
  * Request Dispatcher & Deduplication
  * ------------------------------------------------------------- */
@@ -652,6 +662,8 @@ static char *process_json_request(const char *req_str) {
         ret = handle_config_get(&res_pl);
     } else if (strcmp(cmd, "config.set") == 0) {
         ret = handle_config_set(payload, &res_pl, &err_code, &err_msg);
+    } else if (strcmp(cmd, "selftest.run") == 0) {
+        ret = handle_selftest_run(&res_pl, &err_code, &err_msg);
     } else {
         err_code = "M14";
         err_msg = "Ошибка: неизвестная команда. Введите help";

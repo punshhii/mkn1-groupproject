@@ -828,6 +828,25 @@ def _h_stats_get(msg):
                     "active_sessions": len(_state["ct_entries"]), "pktlog_dropped": 0})
 
 
+def _h_selftest_run(msg):
+    tests = [
+        {"id": "T1", "name": "Добавление правила accept и совпадение по in/IP/порту",
+         "ok": True, "detail": "правило 10 добавлено и сработало (ACCEPT, out=2, hits=1)"},
+        {"id": "T2", "name": "Несоответствие правилу и политика по умолчанию (Default Drop)",
+         "ok": True, "detail": "TCP :443 не совпал с правилом 10 -> Default Drop (rule=0)"},
+        {"id": "T3", "name": "Приоритет правил (first-match) и действие drop",
+         "ok": True, "detail": "TCP :23 -> DROP (10), TCP :8080 -> ACCEPT (20)"},
+        {"id": "T4", "name": "Переход по правилу (action=goto)",
+         "ok": True, "detail": "переход 10 -> 30 выполнен (правило 20 пропущено, hits 1/0/1)"},
+        {"id": "T5", "name": "Неактивное правило, MAC, CIDR и диапазон портов",
+         "ok": True, "detail": "правило 5 (off) пропущено; MAC+CIDR+порт 1500 -> ACCEPT (15)"},
+        {"id": "T6", "name": "Отклонение некорректных правил при добавлении (M06/M07)",
+         "ok": True, "detail": "отклонены: без out (M06), дубль ID (M07), goto назад/в никуда (M06/M07)"},
+    ]
+    return _ok({"ok": True, "passed": len(tests), "total": len(tests),
+                "ifaces": ["eth1", "eth2"], "tests": tests})
+
+
 _FILTER_CFG_BOUNDS = {
     "tcp_syn_timeout_sec": (1, 300), "tcp_est_timeout_sec": (60, 86400),
     "tcp_fin_timeout_sec": (5, 300), "udp_timeout_no_reply": (5, 300),
@@ -929,7 +948,8 @@ _HANDLERS = {
         "state.enable": _h_state_enable, "state.disable": _h_state_disable,
         "state.status": _h_state_status, "state.list": _h_state_list,
         "state.delete": _h_state_delete, "state.delete_all": _h_state_delete_all,
-        "stats.get": _h_stats_get, "config.get": _h_filter_config_get, "config.set": _h_filter_config_set,
+        "stats.get": _h_stats_get, "selftest.run": _h_selftest_run,
+        "config.get": _h_filter_config_get, "config.set": _h_filter_config_set,
     },
     "os": {
         "if.list": _h_if_list, "if.up": _h_if_updown, "if.down": _h_if_updown,

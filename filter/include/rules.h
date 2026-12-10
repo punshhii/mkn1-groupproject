@@ -115,4 +115,19 @@ uint32_t rules_get_active(rule_t *out_rules, uint32_t max_count);
  */
 uint32_t rules_get_count(void);
 
+/**
+ * Сохранить снимок активной таблицы правил (включая счётчики hits).
+ * Вызывающий освобождает *out_rules через free().
+ *
+ * @return 0 при успехе, -1 при ошибке выделения памяти
+ */
+int rules_snapshot_save(rule_t **out_rules, uint32_t *out_count);
+
+/**
+ * Восстановить снимок активной таблицы правил без сброса hits и conntrack.
+ *
+ * @return 0 при успехе, -1 при ошибке выделения памяти
+ */
+int rules_snapshot_restore(const rule_t *rules, uint32_t count);
+
 #endif /* FW_RULES_H */

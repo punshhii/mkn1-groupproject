@@ -200,7 +200,8 @@ class Core:
             "if up": self._if_link, "if down": self._if_link, "if ip": self._if_ip,
             "route list": self._route_list, "route add": self._route_add,
             "route del": self._route_del,
-            "sys info": self._sys_info, "time show": self._time_show, "time set": self._time_set,
+            "sys info": self._sys_info, "sys selftest": self._sys_selftest,
+            "time show": self._time_show, "time set": self._time_set,
             "subsystem list": self._subsystem_list, "subsystem restart": self._subsystem_restart,
             "sys reboot": self._sys_power, "sys shutdown": self._sys_power,
             "integrity status": self._integrity_status,
@@ -908,6 +909,30 @@ class Core:
         self.event(code, sess, cmd.name)
         self._os(self.net.reboot if cmd.name == "sys reboot" else self.net.shutdown)
         return Result(code="M09", end_session=True)
+
+    def _sys_selftest(self, cmd, sess, values, rules, ask):
+        res = self.call("filter", "selftest.run")
+        ok = bool(res.get("ok"))
+        passed = res.get("passed", 0)
+        total = res.get("total", 0)
+        ifaces = ", ".join(res.get("ifaces") or []) or "-"
+        rows = []
+        for t in res.get("tests") or []:
+            rows.append({
+                "id": t.get("id", "?"),
+                "name": t.get("name", ""),
+                "status": "PASS" if t.get("ok") else "FAIL",
+                "detail": t.get("detail", ""),
+            })
+        summary = "Автотесты: %s/%s пройдено (порты: %s)" % (passed, total, ifaces)
+        self.event("E42", sess, cmd.name, "ok" if ok else "fail",
+                   passed=passed, total=total, details=summary)
+        return Result(
+            columns=[("id", "Тест"), ("name", "Проверка"), ("status", "Результат"), ("detail", "Подробности")],
+            rows=rows,
+            footer=summary,
+            error=not ok,
+        )
 
     @staticmethod
     def _format_integrity(res):

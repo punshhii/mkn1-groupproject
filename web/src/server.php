@@ -65,6 +65,7 @@ const FW_ACTIONS = [
     'integrity_check' => ['system', 'integrity check', null],
     'integrity_restore' => ['system', 'integrity restore', 'Восстановить контролируемый файл из резервной копии?'],
     'time_set' => ['system', 'time set', null],
+    'sys_selftest' => ['system', 'sys selftest', null],
     'subsystem_restart' => ['system', 'subsystem restart', 'Перезагрузить выбранную подсистему?'],
     'sys_reboot' => ['system', 'sys reboot', 'Перезагрузить межсетевой экран?'],
     'sys_shutdown' => ['system', 'sys shutdown', 'Выключить межсетевой экран?'],
@@ -76,7 +77,7 @@ const FW_RW_ACTIONS = [
     'state_enable', 'state_disable', 'state_delete', 'state_delete_all',
     'packets_clear', 'config_set', 'config_save', 'config_apply_saved', 'config_apply_default',
     'if_up', 'if_down', 'if_ip', 'route_add', 'route_del',
-    'integrity_check', 'integrity_restore', 'time_set', 'subsystem_restart', 'sys_reboot', 'sys_shutdown',
+    'integrity_check', 'integrity_restore', 'time_set', 'sys_selftest', 'subsystem_restart', 'sys_reboot', 'sys_shutdown',
 ];
 
 const FW_EMERGENCY_ACTIONS = ['integrity_check', 'integrity_restore'];
@@ -688,6 +689,18 @@ function fw_do_action(FwApi $api, array $s, string $action, array $in): array
             $api->setTime($dt);
             $api->event('E33', $s, $cmd, 'ok', ['datetime' => $dt]);
             break;
+        case 'sys_selftest': {
+            $res = $api->call('filter', 'selftest.run');
+            $ok = !empty($res['ok']);
+            $passed = (int)($res['passed'] ?? 0);
+            $total = (int)($res['total'] ?? 0);
+            $ifaces = implode(', ', array_map('strval', $res['ifaces'] ?? []));
+            $summary = "Автотесты: $passed/$total пройдено" . ($ifaces !== '' ? " (порты: $ifaces)" : '');
+            $_SESSION['fw_selftest'] = $res;
+            $api->event('E42', $s, $cmd, $ok ? 'ok' : 'fail',
+                        ['passed' => $passed, 'total' => $total, 'details' => $summary]);
+            return [$ok ? 'ok' : 'error', $summary];
+        }
         case 'subsystem_restart': {
             $name = trim((string)($in['name'] ?? ''));
             $allowed = ['filter', 'logd', 'authd', 'integrityd', 'cli', 'web'];
@@ -740,6 +753,24 @@ function fw_section_body(FwApi $api, string $page, array $s, array $mode, string
     };
 
     if ($page === 'status') {
+        $html .= '<h2>Автотесты правил фильтрации</h2>';
+        if ($actions) {
+            $html .= '<div class="box">'
+                   . fw_form('system', 'sys_selftest', [], 'Запустить автотесты', $csrf)
+                   . '</div>';
+        }
+        $stRes = $_SESSION['fw_selftest'] ?? null;
+        if (is_array($stRes) && !empty($stRes['tests']) && is_array($stRes['tests'])) {
+            $stRows = array_map(fn($t) => [
+                'id' => $t['id'] ?? '?',
+                'name' => $t['name'] ?? '',
+                'status' => !empty($t['ok']) ? 'PASS' : 'FAIL',
+                'detail' => $t['detail'] ?? '',
+            ], $stRes['tests']);
+            $html .= fw_table(['id' => 'Тест', 'name' => 'Проверка', 'status' => 'Результат', 'detail' => 'Подробности'],
+                              $stRows);
+        }
+
         $integrity = fw_try(fn() => $api->call('integrityd', 'integrity.status'), $err);
         $st = fw_try(fn() => $api->call('filter', 'state.status'), $err);
         $rules = fw_try(fn() => $api->call('filter', 'rule.get'), $err);
@@ -1128,6 +1159,24 @@ function fw_section_body(FwApi $api, string $page, array $s, array $mode, string
             $actions ? fn($r) => $r['name'] !== 'web'
                 ? fw_form('system', 'subsystem_restart', ['name' => $r['name']], 'Перезапустить', $csrf,
                           '', FW_ACTIONS['subsystem_restart'][2]) : 'текущий интерфейс' : null);
+
+        $html .= '<h2>Автотесты правил фильтрации</h2>';
+        if ($actions) {
+            $html .= '<div class="box">'
+                   . fw_form('system', 'sys_selftest', [], 'Запустить автотесты', $csrf)
+                   . '</div>';
+        }
+        $stRes = $_SESSION['fw_selftest'] ?? null;
+        if (is_array($stRes) && !empty($stRes['tests']) && is_array($stRes['tests'])) {
+            $stRows = array_map(fn($t) => [
+                'id' => $t['id'] ?? '?',
+                'name' => $t['name'] ?? '',
+                'status' => !empty($t['ok']) ? 'PASS' : 'FAIL',
+                'detail' => $t['detail'] ?? '',
+            ], $stRes['tests']);
+            $html .= fw_table(['id' => 'Тест', 'name' => 'Проверка', 'status' => 'Результат', 'detail' => 'Подробности'],
+                              $stRows);
+        }
 
         $integrity = fw_try(fn() => $api->call('integrityd', 'integrity.status'), $err);
         $html .= '<h2>Контроль целостности (FR-46..49)</h2>';

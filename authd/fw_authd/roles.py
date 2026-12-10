@@ -88,6 +88,8 @@ MODIFYING_COMMANDS: Set[str] = {
     "sys.reboot",
     "sys shutdown",
     "sys.shutdown",
+    "sys selftest",
+    "selftest.run",
     # ПС-6 Контроль целостности
     "integrity check",
     "integrity restore",

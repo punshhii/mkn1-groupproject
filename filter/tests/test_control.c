@@ -486,6 +486,60 @@ static void test_config_get_and_set(void) {
     pktlog_cleanup();
 }
 
+/* -------------------------------------------------------------
+ * Тест: встроенные автотесты (selftest.run) и сохранение рабочих правил
+ * ------------------------------------------------------------- */
+static void test_selftest_run_and_preserve_rules(void) {
+    g_tests_run++;
+    rules_init();
+    ct_init();
+    pktlog_init();
+    unlink(TEST_SOCK_PATH);
+    TEST_ASSERT(control_init(TEST_SOCK_PATH, NULL) == 0);
+
+    /* Добавим рабочее правило до запуска selftest */
+    const char *req_add =
+        "{\"msg_id\":301,\"type\":\"request\",\"src\":\"cli\",\"dst\":\"filter\","
+        "\"cmd\":\"rule.replace\",\"payload\":{\"rules\":["
+        "{\"id\":77,\"active\":true,\"in_iface\":0,\"proto\":\"icmp\",\"action\":\"accept\",\"out_ifaces\":[1],\"comment\":\"keep_me\"}"
+        "]}}";
+    char *resp = client_exchange(TEST_SOCK_PATH, req_add);
+    TEST_ASSERT(resp != NULL);
+    TEST_ASSERT(strstr(resp, "\"status\":\"ok\"") != NULL);
+    free(resp);
+
+    /* Запуск selftest.run */
+    const char *req_st =
+        "{\"msg_id\":302,\"type\":\"request\",\"src\":\"cli\",\"dst\":\"filter\","
+        "\"cmd\":\"selftest.run\",\"payload\":{}}";
+    resp = client_exchange(TEST_SOCK_PATH, req_st);
+    TEST_ASSERT(resp != NULL);
+    json_value_t *vresp = json_parse(resp, NULL, 0);
+    TEST_ASSERT(vresp != NULL);
+    TEST_ASSERT(strcmp(json_obj_get_str(vresp, "status", ""), "ok") == 0);
+    const json_value_t *pl = json_obj_get(vresp, "payload");
+    TEST_ASSERT(pl != NULL);
+    TEST_ASSERT(json_obj_get_bool(pl, "ok", false) == true);
+    TEST_ASSERT(json_obj_get_int(pl, "total", 0) == 6);
+    TEST_ASSERT(json_obj_get_int(pl, "passed", 0) == 6);
+    const json_value_t *tests_arr = json_obj_get(pl, "tests");
+    TEST_ASSERT(tests_arr != NULL && json_arr_len(tests_arr) == 6);
+    json_free(vresp);
+    free(resp);
+
+    /* Проверить, что рабочее правило 77 осталось нетронутым */
+    rule_t active[4];
+    uint32_t cnt = rules_get_active(active, 4);
+    TEST_ASSERT(cnt == 1);
+    TEST_ASSERT(active[0].id == 77);
+    TEST_ASSERT(strcmp(active[0].comment, "keep_me") == 0);
+
+    control_cleanup();
+    ct_cleanup();
+    rules_cleanup();
+    pktlog_cleanup();
+}
+
 int main(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[1], "--server") == 0) {
         const char *sp = argv[2];
@@ -513,6 +567,7 @@ int main(int argc, char **argv) {
     test_control_server_lifecycle();
     test_logd_events_emission();
     test_config_get_and_set();
+    test_selftest_run_and_preserve_rules();
 
     printf("==> test_control PASSED (%d test groups, %d assertions verified)\n",
            g_tests_run, g_asserts_passed);

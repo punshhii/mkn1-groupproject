@@ -33,10 +33,10 @@ tests/test_pktlog: tests/test_pktlog.o src/pktlog_client.o src/rules.o src/parse
 tests/test_conntrack: tests/test_conntrack.o src/conntrack.o src/rules.o src/parser.o src/net_utils.o src/io.o src/json_utils.o
 	$(CC) $(CFLAGS) -o $@ $^
 
-tests/test_control: tests/test_control.o src/control.o src/json_utils.o src/conntrack.o src/rules.o src/parser.o src/net_utils.o src/pktlog_client.o src/io.o
+tests/test_control: tests/test_control.o src/control.o src/json_utils.o src/conntrack.o src/rules.o src/selftest.o src/parser.o src/net_utils.o src/pktlog_client.o src/io.o
 	$(CC) $(CFLAGS) -o $@ $^
 
-tests/test_pipeline: tests/test_pipeline.o src/io.o src/control.o src/json_utils.o src/conntrack.o src/rules.o src/parser.o src/net_utils.o src/pktlog_client.o
+tests/test_pipeline: tests/test_pipeline.o src/io.o src/control.o src/json_utils.o src/conntrack.o src/rules.o src/selftest.o src/parser.o src/net_utils.o src/pktlog_client.o
 	$(CC) $(CFLAGS) -o $@ $^
 
 clean:

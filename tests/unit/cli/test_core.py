@@ -478,6 +478,23 @@ class ExtendedCommandsTest(_Stand):
         self.assertTrue(r_shut.end_session)
         self.assertEqual(mock_core._state["last_power_cmd"], "sys.shutdown")
 
+    def test_sys_selftest_permissions_and_output(self):
+        rw = self.login()
+        r = self.run_cmd("sys selftest", rw)
+        self.assertFalse(r.error)
+        out = r.render()
+        for tid in ("T1", "T2", "T3", "T4", "T5", "T6"):
+            self.assertIn(tid, out)
+        self.assertIn("PASS", out)
+        self.assertIn("6/6", out)
+        self.assertGreaterEqual(len(self.cli_events("E42")), 1)
+
+        ro = self.login("viewer", "viewer123")
+        self.assertEqual(self.run_cmd("sys selftest", ro).code, "M03")
+
+        mock_core.set_broken("/etc/fw/policy.json")
+        self.assertEqual(self.run_cmd("sys selftest", rw).code, "M10")
+
 
 if __name__ == "__main__":
     unittest.main()
