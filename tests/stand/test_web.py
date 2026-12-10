@@ -481,6 +481,8 @@ class WebTest(unittest.TestCase):
         self.assertIn("10.10.0.2:80", page)
         self.assertIn("Eth/IPv4/TCP", page)
         self.assertIn("02:00:00:00:00:99", page)
+        logs_page = self.b.get("?page=logs&tab=packets")
+        self.assertIn("10.10.0.1:41000", logs_page)
         self.assertTrue(_wait(lambda: [e for e in mock_core.events("E42") if e.get("source") == "web"]))
 
 

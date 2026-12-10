@@ -492,7 +492,7 @@ class ExtendedCommandsTest(_Stand):
         self.assertIn("10.10.0.1:41000", out)
         self.assertIn("10.10.0.2:80", out)
         self.assertIn("Eth/IPv4/TCP", out)
-        self.assertEqual(mock_core._state["packets"], before_pkts)  # в журнал пакетов не пишутся
+        self.assertEqual(len(mock_core._state["packets"]), len(before_pkts) + 8)
         self.assertGreaterEqual(len(self.cli_events("E42")), 1)
 
         ro = self.login("viewer", "viewer123")

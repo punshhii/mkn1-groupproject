@@ -543,6 +543,11 @@ static void test_selftest_run_and_preserve_rules(void) {
     TEST_ASSERT(active[0].id == 77);
     TEST_ASSERT(strcmp(active[0].comment, "keep_me") == 0);
 
+    /* Проверить, что все 8 тестовых пакетов были переданы в клиент журнала пакетов */
+    pktlog_stats_t pstats;
+    pktlog_get_stats(&pstats);
+    TEST_ASSERT(pstats.records_queued + pstats.records_sent >= 8);
+
     control_cleanup();
     ct_cleanup();
     rules_cleanup();

@@ -20,6 +20,7 @@
 #include "io.h"
 #include "net_utils.h"
 #include "parser.h"
+#include "pktlog_client.h"
 #include "rules.h"
 
 #define ST_MAX_PACKETS 32
@@ -118,6 +119,9 @@ static void record_test_packet(st_packet_log_t *log, const char *test_id, const 
         snprintf(rec->dst, sizeof(rec->dst), "%s", dip);
     }
     mac_to_str(pkt->smac, rec->smac, sizeof(rec->smac));
+
+    /* Записываем проверенный пакет в журнал пакетов ПС-2 */
+    pktlog_log_packet(pkt, dec, 0);
 }
 
 static void pick_test_ifaces(st_ifaces_t *ctx) {
@@ -590,6 +594,7 @@ int selftest_run_all(json_buf_t *res_pl) {
     rules_snapshot_restore(saved_rules, saved_count);
     rules_set_arp_forwarding(saved_arp);
     free(saved_rules);
+    pktlog_flush();
 
     int passed = 0;
     int total = 6;

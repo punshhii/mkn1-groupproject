@@ -1172,7 +1172,7 @@ function fw_section_body(FwApi $api, string $page, array $s, array $mode, string
                     'smac' => $p['smac'] ?? '-',
                     'note' => $p['note'] ?? '',
                 ], $pktList);
-                $html .= '<h3>Проверенные пакеты</h3>'
+                $html .= '<h3>Проверенные пакеты (записаны в журнал пакетов)</h3>'
                        . fw_table(['test' => 'Тест', 'action' => 'Действие', 'in' => 'Вход',
                                    'out' => 'Выход', 'rule' => 'Правило', 'protos' => 'Протокол',
                                    'src' => 'Источник', 'dst' => 'Назначение', 'smac' => 'MAC ист.',

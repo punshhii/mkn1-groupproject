@@ -950,7 +950,7 @@ class Core:
                 "note": p.get("note", ""),
             } for p in packets]
             parts.append("")
-            parts.append("Проверенные пакеты (в журнал не записываются):")
+            parts.append("Проверенные пакеты (записаны в журнал пакетов):")
             parts.append(formatter.table(
                 [("test", "Тест"), ("action", "Действие"), ("in_iface", "Вход"),
                  ("out", "Выход"), ("rule", "Правило"), ("protos", "Протокол"),

@@ -869,6 +869,26 @@ def _h_selftest_run(msg):
          "protos": "Eth/IPv4/UDP", "src": "10.10.0.50:5000", "dst": "10.10.0.2:1500",
          "smac": "02:00:00:00:00:99", "note": "чужой MAC источника (02:..:99)"},
     ]
+    with _lock:
+        ts = _wall()
+        for p in packets:
+            sip, _, sp = p["src"].partition(":")
+            dip, _, dp = p["dst"].partition(":")
+            _state["packets"].append({
+                "ts": ts,
+                "action": "accept" if p["action"] == "pass" else "drop",
+                "in_iface": p["in_iface"],
+                "out_ifaces": [] if p["out"] == "-" else p["out"].split(","),
+                "rule_id": p["rule_id"],
+                "conn_id": 0,
+                "protos": "Ethernet/" + p["protos"].split("/", 1)[1],
+                "smac": p["smac"],
+                "dmac": "02:00:00:00:00:02",
+                "src_ip": sip,
+                "dst_ip": dip,
+                "sport": int(sp) if sp else 0,
+                "dport": int(dp) if dp else 0,
+            })
     return _ok({"ok": True, "passed": len(tests), "total": len(tests),
                 "ifaces": ["eth1", "eth2"], "tests": tests, "packets": packets})
 
