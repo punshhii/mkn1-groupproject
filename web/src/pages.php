@@ -17,6 +17,8 @@
  *   - fw_h — экранирование HTML
  *   - fw_table — таблица данных
  *   - fw_form — форма действия с CSRF-токеном (и подтверждением, если нужно)
+ *   - fw_rule_form — форма добавления и изменения правила: поля по действию и протоколу,
+ *     выходы галочками, ошибки проверки рядом с полем (ТЗ, «Web-интерфейс»)
  *   - fw_layout — страница целиком
  *   - fw_login_page — форма входа
  */
@@ -140,6 +142,40 @@ form{display:inline}
 .login form{display:block}
 .login label{display:block;margin:.6em 0}
 .login input{width:100%;box-sizing:border-box}
+a.btn{display:inline-block;padding:.05em .5em;border:1px solid #bbb;border-radius:3px;background:#f6f7f9;color:#222;text-decoration:none;font-size:.9em}
+.box.rule{max-width:62em}
+.box.rule.edit{border-color:#2d3e50;box-shadow:0 0 0 3px #e3e8ee}
+.box.rule h2{margin:.2em 0 .1em}
+.box.rule .sub{margin:0 0 .6em;color:#555;font-size:.92em}
+.rf{display:block}
+.rf [hidden]{display:none!important}
+.rf fieldset{border:0;padding:0;margin:0;min-width:0}
+.rf fieldset.sect{border:1px solid #e3e6ea;border-radius:4px;padding:.5em .8em .7em;margin:.6em 0}
+.rf fieldset.sect>legend{font-weight:bold;padding:0 .3em;color:#2d3e50}
+.rf .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(14em,1fr));gap:.5em 1.2em;align-items:start}
+.rf .grid>fieldset{display:contents}
+.rf .f{display:flex;flex-direction:column;gap:.15em}
+.box .rf label{margin:0}
+.rf .f>label,.rf .lbl{font-size:.88em;color:#444}
+.rf input[type=text],.rf input[type=number],.rf select{padding:.32em .4em;border:1px solid #bbb;border-radius:3px;font:inherit;background:#fff;min-width:0}
+.rf .hint{font-size:.78em;color:#7a7a7a}
+.rf .ferr{font-size:.85em;color:#b71c1c;font-weight:bold}
+.rf .bad{border-color:#c62828!important;background:#fff5f5!important}
+.rf .seg{display:flex;flex-wrap:wrap;gap:.4em}
+.rf .seg label{display:flex;flex-direction:column;border:1px solid #bbb;border-radius:4px;padding:.35em .8em;cursor:pointer;background:#f6f7f9;min-width:9em}
+.rf .seg label small{color:#666}
+.rf .seg input{position:absolute;opacity:0;pointer-events:none}
+.rf .seg label:has(input:checked){background:#2d3e50;color:#fff;border-color:#2d3e50}
+.rf .seg label:has(input:checked) small{color:#dfe5ec}
+.rf .seg label:has(input:focus-visible){outline:2px solid #5b8def}
+.box .rf .chk{display:inline-flex;align-items:center;gap:.35em;margin:.15em 1.4em .15em 0;cursor:pointer}
+.rf .chk.off{opacity:.4;cursor:not-allowed}
+.rf .outs{display:flex;flex-wrap:wrap;padding:.2em 0}
+.rf details.more{margin-top:.6em}
+.rf details.more summary{cursor:pointer;color:#2d3e50}
+.rf .acts{margin-top:.9em;display:flex;gap:1em;align-items:center}
+.rf .acts button{padding:.45em 1.4em;font:inherit;background:#2d3e50;color:#fff;border:0;border-radius:3px;cursor:pointer}
+.rf .wide{grid-column:1/-1}
 CSS;
 
 /**
@@ -188,4 +224,197 @@ function fw_login_page(?string $message, string $csrf): string
          . '<label>Идентификатор <input name="id" autocomplete="username" required></label>'
          . '<label>Пароль <input name="password" type="password" autocomplete="current-password" required></label>'
          . '<button>Войти</button></form></div></body></html>';
+}
+
+/**
+ * Форма добавления (rule_add) и изменения (rule_edit) правила.
+ *
+ * $ifaces — фильтрующие интерфейсы (без управляющих); $rules — текущие правила
+ * (подсказка номера, список для перехода); $edit — изменяемое правило (из «Изменить»);
+ * $state — неудачная отправка: action, values (POST), field и message ошибки проверки.
+ *
+ * Поля, зависящие от действия и протокола, скрывает сценарий на странице, и они не
+ * отправляются (ТЗ, «Web-интерфейс»). Без сценария видны все поля, а проверку всё
+ * равно выполняет сервер. Флажки шлют пару «скрытое значение выкл + флажок вкл», чтобы
+ * снятый флажок при изменении правила означал «выключить», а не «оставить как было».
+ */
+function fw_rule_form(string $csrf, array $ifaces, array $rules, ?array $edit, ?array $state): string
+{
+    $mode = $state['action'] ?? ($edit !== null ? 'rule_edit' : 'rule_add');
+    $isEdit = $mode === 'rule_edit';
+    $ids = array_map(fn($r) => (int)$r['id'], $rules);
+    $v = ['id' => (string)($ids ? max($ids) + 1 : 1), 'rule_action' => 'accept', 'in' => 'any',
+          'src' => 'any', 'dst' => 'any', 'proto' => 'any', 'sport' => 'any', 'dport' => 'any',
+          'icmp-type' => 'any', 'icmp-code' => 'any', 'smac' => 'any', 'dmac' => 'any',
+          'eth-proto' => 'any', 'out' => [], 'to' => '', 'state' => 'on', 'active' => 'yes',
+          'log' => 'no', 'comment' => ''];
+    if ($state !== null) {
+        foreach ($v as $k => $_) {
+            if ($k !== 'out' && is_scalar($state['values'][$k] ?? null)) {
+                $v[$k] = (string)$state['values'][$k];
+            }
+        }
+        $out = $state['values']['out'] ?? [];
+        $v['out'] = is_array($out) ? array_map('strval', $out) : explode(',', (string)$out);
+    } elseif ($edit !== null) {
+        foreach ($v as $k => $_) {
+            if (isset($edit[$k]) && is_scalar($edit[$k])) {
+                $v[$k] = (string)$edit[$k];
+            }
+        }
+        $v['id'] = (string)$edit['id'];
+        $v['rule_action'] = (string)$edit['action'];
+        $v['out'] = $edit['out'] ?? [];
+    }
+    $errField = $state['field'] ?? null;
+    $errField = ['N' => 'id', 'action' => 'rule_action'][$errField] ?? $errField;
+    $errMsg = (string)($state['message'] ?? '');
+
+    $err = fn(string $name): string => $name === $errField ? '<div class="ferr">' . fw_h($errMsg) . '</div>' : '';
+    $bad = fn(string $name): string => $name === $errField ? ' class="bad" autofocus' : '';
+    $text = fn(string $name, string $label, string $hint, string $extra = ''): string =>
+        '<div class="f"><label for="rf-' . $name . '">' . fw_h($label) . '</label>'
+        . '<input type="text" id="rf-' . $name . '" name="' . $name . '" value="' . fw_h($v[$name]) . '"'
+        . $bad($name) . $extra . '>' . ($hint !== '' ? '<div class="hint">' . fw_h($hint) . '</div>' : '')
+        . $err($name) . '</div>';
+    $select = function (string $name, string $label, array $opts, string $hint = '') use ($v, $bad, $err): string {
+        if (!isset($opts[$v[$name]])) {
+            $opts[$v[$name]] = $v[$name];  // значение вне списка (например, номер протокола) не теряется
+        }
+        $o = '';
+        foreach ($opts as $val => $title) {
+            $o .= '<option value="' . fw_h($val) . '"' . ((string)$val === $v[$name] ? ' selected' : '') . '>'
+                . fw_h($title) . '</option>';
+        }
+        return '<div class="f"><label for="rf-' . $name . '">' . fw_h($label) . '</label>'
+             . '<select id="rf-' . $name . '" name="' . $name . '"' . $bad($name) . '>' . $o . '</select>'
+             . ($hint !== '' ? '<div class="hint">' . fw_h($hint) . '</div>' : '') . $err($name) . '</div>';
+    };
+    $check = fn(string $name, string $on, string $off, string $label): string =>
+        '<input type="hidden" name="' . $name . '" value="' . $off . '">'
+        . '<label class="chk"><input type="checkbox" name="' . $name . '" value="' . $on . '"'
+        . ($v[$name] === $on ? ' checked' : '') . '> ' . fw_h($label) . '</label>';
+
+    // действие — крупные переключатели с пояснением
+    $acts = ['accept' => ['Пропустить', 'передать на выходные порты'],
+             'drop' => ['Отбросить', 'удалить пакет без ответа'],
+             'goto' => ['Перейти', 'продолжить с правила N']];
+    $seg = '';
+    foreach ($acts as $a => [$title, $sub]) {
+        $seg .= '<label><input type="radio" name="rule_action" value="' . $a . '"'
+              . ($v['rule_action'] === $a ? ' checked' : '') . '>' . fw_h($title) . ' <small>' . fw_h($sub)
+              . ' (' . $a . ')</small></label>';
+    }
+
+    $ifOpts = ['any' => 'любой'] + array_combine($ifaces, $ifaces);
+    $outs = '';
+    foreach ($ifaces as $n) {
+        $outs .= '<label class="chk"><input type="checkbox" name="out[]" value="' . fw_h($n) . '"'
+               . (in_array($n, $v['out'], true) ? ' checked' : '') . '> ' . fw_h($n) . '</label>';
+    }
+    $idList = '';
+    foreach ($rules as $r) {
+        $idList .= '<option value="' . (int)$r['id'] . '">' . fw_h(trim($r['id'] . ' ' . ($r['comment'] ?? ''))) . '</option>';
+    }
+    $advanced = $v['smac'] !== 'any' || $v['dmac'] !== 'any' || $v['eth-proto'] !== 'any'
+             || in_array($errField, ['smac', 'dmac', 'eth-proto'], true);
+
+    $html = '<div class="box rule' . ($isEdit ? ' edit' : '') . '" id="rule-form">'
+          . '<h2>' . ($isEdit ? 'Изменение правила ' . fw_h($v['id']) : 'Новое правило') . '</h2>'
+          . '<p class="sub">Правила проверяются по возрастанию номера, срабатывает первое подходящее. '
+          . ($isEdit ? 'Поля заполнены текущими значениями правила.' : 'Пакет, не подошедший ни под одно правило, удаляется.')
+          . '</p>'
+          . '<form method="post" action="?page=policy" class="rf" id="rf">'
+          . '<input type="hidden" name="action" value="' . $mode . '">'
+          . '<input type="hidden" name="csrf" value="' . fw_h($csrf) . '">'
+          . '<input type="hidden" name="form_full" value="1">';
+
+    $html .= '<fieldset class="sect"><legend>Номер и действие</legend><div class="grid">'
+           . ($isEdit
+              ? '<div class="f"><span class="lbl">Номер</span><b>' . fw_h($v['id']) . '</b>'
+                . '<input type="hidden" name="id" value="' . fw_h($v['id']) . '"></div>'
+              : '<div class="f"><label for="rf-id">Номер N</label><input type="number" id="rf-id" name="id" min="1" max="65535"'
+                . ' value="' . fw_h($v['id']) . '" required' . $bad('id') . '><div class="hint">1–65535, свободный номер</div>'
+                . $err('id') . '</div>')
+           . '<div class="f wide"><span class="lbl">Действие</span><div class="seg">' . $seg . '</div>'
+           . $err('rule_action') . '</div>'
+           . '<div class="f">' . $check('active', 'yes', 'no', 'Правило включено')
+           . $check('log', 'yes', 'no', 'Записывать в журнал пакетов') . '</div>'
+           . '</div></fieldset>';
+
+    $html .= '<fieldset class="sect"><legend>Какие пакеты</legend><div class="grid">'
+           . $select('in', 'Входной интерфейс', $ifOpts)
+           . $select('proto', 'Протокол', ['any' => 'любой', 'tcp' => 'TCP', 'udp' => 'UDP', 'icmp' => 'ICMP'])
+           . $text('src', 'IP-адрес источника', 'адрес, подсеть 10.0.0.0/24, диапазон a-b или any')
+           . $text('dst', 'IP-адрес получателя', 'адрес, подсеть, диапазон или any')
+           . '<fieldset data-proto="tcp udp">'
+           . $text('sport', 'Порт источника', '80, диапазон 1000-2000 или any')
+           . $text('dport', 'Порт получателя', '80, диапазон 1000-2000 или any')
+           . '</fieldset><fieldset data-proto="icmp">'
+           . $text('icmp-type', 'Тип ICMP', '8 — эхо-запрос, 0 — эхо-ответ, any')
+           . $text('icmp-code', 'Код ICMP', '0–255 или any')
+           . '</fieldset></div>'
+           . '<details class="more"' . ($advanced ? ' open' : '') . '><summary>Дополнительно: MAC-адреса и протокол канального уровня</summary>'
+           . '<div class="grid">'
+           . $text('smac', 'MAC источника', 'aa:bb:cc:dd:ee:ff или any')
+           . $text('dmac', 'MAC получателя', 'aa:bb:cc:dd:ee:ff или any')
+           . $select('eth-proto', 'Протокол Ethernet', ['any' => 'любой', 'arp' => 'ARP', 'other' => 'не IPv4 и не ARP'])
+           . '</div></details></fieldset>';
+
+    $html .= '<fieldset class="sect" data-act="accept"><legend>Куда передать</legend>'
+           . '<div class="outs">' . ($outs !== '' ? $outs : '<span class="empty">нет фильтрующих интерфейсов</span>') . '</div>'
+           . '<div class="hint">Хотя бы один выходной интерфейс; входной выбрать нельзя.</div>' . $err('out')
+           . '<div style="margin-top:.5em">' . $check('state', 'on', 'off', 'Контролировать соединение')
+           . '<div class="hint">Ответы на разрешённое соединение проходят обратно сами, по таблице состояний — '
+           . 'обратное правило не нужно.</div>' . $err('state') . '</div></fieldset>';
+
+    $html .= '<fieldset class="sect" data-act="goto"><legend>Переход</legend><div class="grid">'
+           . '<div class="f"><label for="rf-to">К правилу N</label><input type="number" id="rf-to" name="to" min="1" max="65535"'
+           . ' list="rf-ids" value="' . fw_h($v['to']) . '"' . $bad('to') . '>'
+           . '<datalist id="rf-ids">' . $idList . '</datalist>'
+           . '<div class="hint">Существующее правило с номером больше текущего.</div>' . $err('to') . '</div>'
+           . '</div></fieldset>';
+
+    $html .= '<div class="grid"><div class="f wide"><label for="rf-comment">Комментарий</label>'
+           . '<input type="text" id="rf-comment" name="comment" maxlength="255" value="' . fw_h($v['comment']) . '"'
+           . $bad('comment') . '>' . $err('comment') . '</div></div>';
+
+    $html .= '<div class="acts"><button>' . ($isEdit ? 'Сохранить изменения' : 'Добавить правило') . '</button>'
+           . ($isEdit ? '<a href="?page=policy">Отмена</a>' : '') . '</div></form></div>';
+
+    // скрыть и не отправлять поля, не подходящие к действию и протоколу; входной порт — не выход
+    $html .= <<<'JS'
+<script>
+(function () {
+  var f = document.getElementById('rf');
+  if (!f) return;
+  function cur(n) {
+    var c = f.querySelector('input[name="' + n + '"]:checked');
+    if (c) return c.value;
+    var s = f.querySelector('select[name="' + n + '"]');
+    return s ? s.value : '';
+  }
+  function sync() {
+    var a = cur('rule_action'), p = cur('proto'), i = cur('in');
+    f.querySelectorAll('[data-act]').forEach(function (el) {
+      var on = el.getAttribute('data-act').split(' ').indexOf(a) >= 0;
+      el.hidden = !on; el.disabled = !on;
+    });
+    f.querySelectorAll('[data-proto]').forEach(function (el) {
+      var on = el.getAttribute('data-proto').split(' ').indexOf(p) >= 0;
+      el.hidden = !on; el.disabled = !on;
+    });
+    f.querySelectorAll('input[name="out[]"]').forEach(function (cb) {
+      var same = cb.value === i;
+      cb.parentNode.classList.toggle('off', same);
+      if (same) cb.checked = false;
+      cb.disabled = same;
+    });
+  }
+  f.addEventListener('change', sync);
+  sync();
+})();
+</script>
+JS;
+    return $html;
 }

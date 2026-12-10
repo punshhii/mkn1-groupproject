@@ -29,6 +29,8 @@ final class FwProtocolError extends RuntimeException
     /** Код сообщения из common/messages.json, например M16. */
     public string $fwCode;
     public string $fwMessage;
+    /** Поле формы, к которому относится ошибка проверки (M06), или null. */
+    public ?string $fwField = null;
 
     public function __construct(string $code, string $message = '')
     {
