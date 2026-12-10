@@ -165,6 +165,29 @@ class WebTest(unittest.TestCase):
         self.assertNotIn("192.168.1.10:40000", page)
         self.assertTrue(_wait(lambda: [e for e in mock_core.events("E35") if e.get("source") == "web"]))
 
+    def test_conntrack_icmp_without_ports(self):
+        """У ICMP в таблице состояний только адреса: в полях портов — идентификатор Echo и 0."""
+        icmp = {"conn_id": 77, "proto": "icmp", "src_ip": "192.168.0.93", "dst_ip": "192.168.0.92",
+                "sport": 1, "dport": 0, "state": "CONNECTED", "in_iface": 1,
+                "out_ifaces": [2], "rule_id": 1, "expires_in_sec": 4}
+        tcp = dict(icmp, conn_id=78, proto="tcp", sport=41000, dport=8080, state="ESTABLISHED")
+        mock_core._state["ct_entries"].extend([icmp, tcp])
+        try:
+            self.b.login()
+            page = self.b.get("?page=conntrack")
+            row = re.search(r"<tr><td>77</td>.*?</tr>", page).group(0)
+            self.assertIn("<td>192.168.0.93</td>", row)
+            self.assertIn("<td>192.168.0.92</td>", row)
+            self.assertNotIn("192.168.0.93:1", row)
+            self.assertNotIn("192.168.0.92:0", row)
+            row = re.search(r"<tr><td>78</td>.*?</tr>", page).group(0)
+            self.assertIn("<td>192.168.0.93:41000</td>", row)  # у TCP порты по-прежнему показаны
+            self.assertIn("<td>192.168.0.92:8080</td>", row)
+        finally:
+            for e in (icmp, tcp):
+                if e in mock_core._state["ct_entries"]:
+                    mock_core._state["ct_entries"].remove(e)
+
     def test_network_ip_only_management(self):
         self.b.login()
         page = self.b.get("?page=network")
