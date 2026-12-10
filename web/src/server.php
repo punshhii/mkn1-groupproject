@@ -1036,9 +1036,11 @@ function fw_section_body(FwApi $api, string $page, array $s, array $mode, string
         }
         $rows = [];
         foreach ($list['entries'] ?? [] as $e) {
+            // порты есть только у TCP и UDP; у ICMP в этих полях идентификатор Echo и 0
+            $ports = in_array($e['proto'] ?? '', ['tcp', 'udp'], true);
             $rows[] = ['conn_id' => $e['conn_id'] ?? null, 'proto' => $e['proto'] ?? null,
-                       'client' => ($e['src_ip'] ?? '?') . ':' . ($e['sport'] ?? '?'),
-                       'server' => ($e['dst_ip'] ?? '?') . ':' . ($e['dport'] ?? '?'),
+                       'client' => ($e['src_ip'] ?? '?') . ($ports ? ':' . ($e['sport'] ?? '?') : ''),
+                       'server' => ($e['dst_ip'] ?? '?') . ($ports ? ':' . ($e['dport'] ?? '?') : ''),
                        'state' => $e['state'] ?? null, 'ttl' => $e['expires_in_sec'] ?? null,
                        'in' => $ifaceName($e['in_iface'] ?? null),
                        'out' => implode(', ', array_map($ifaceName, $e['out_ifaces'] ?? [])),
